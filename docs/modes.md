@@ -89,3 +89,7 @@ When that work begins:
 4. Keep `fast` mode unchanged: it remains "colorization only".
 
 Document any deviation from this plan in `docs/plan_deviations.md`.
+
+## Creación y flujo (actualización)
+
+Al crear un proyecto, tras escribir el nombre se abre un modal para elegir **Rápido** (subir → colorizar → exportar; muchas imágenes o ZIP, cola automática) o **Completo** (7 etapas, una página). El modo no puede cambiarse después.

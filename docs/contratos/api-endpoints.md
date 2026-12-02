@@ -124,3 +124,17 @@ No existe registro público. Los usuarios se crean mediante `python -m app.cli c
 ## Model Registry en colorización
 
 `POST /api/v1/colorizations` acepta `analysis_id` y opcionalmente `model_id` como query params. Si se omite `model_id`, se usa el modelo activo predeterminado o el primero activo de la tarea `colorizacion`. Si no existe un modelo activo, devuelve `409 no_active_colorization_model`. El worker vuelve a validar que el manifiesto siga activo y que corresponda a colorización antes de cargarlo. El pipeline U-Net actual solo admite modelos registrados `local_file` con formato `.pt` y una ruta de artefacto persistida; ONNX/API se registran pero todavía no son inferibles por este motor.
+
+## Ingesta de imágenes y ZIP (modo `fast`)
+
+Validación **por contenido** (Pillow): solo PNG/JPEG/WebP; el nombre y el `Content-Type` del cliente se ignoran. Cualquier nombre de archivo es válido.
+
+- `POST /api/v1/projects/{id}/images` (multipart, campo `files` repetido): acepta imágenes y `.zip`/`.cbz`. Los ZIP se extraen de forma segura (anti zip-slip, límites de tamaño/entradas/ratio, sin cifrados ni anidados). Orden natural; deduplicación por SHA-256 dentro del proyecto; inserción atómica.
+  - `201`: `{stored, errors, results[], stored_count, skipped_count, error_count}`; `results[]` por archivo con `index`, `filename`, `kind`, `status`, `code`, `entries`.
+  - `422 no_valid_images`, `413 batch_too_large`, `409 duplicate_conflict`.
+- `GET /api/v1/projects/{id}/images/{image_id}/original|result`: bytes de la imagen (autenticado).
+- `POST /api/v1/projects/{id}/images/{image_id}/retry`: reencola una imagen fallida.
+- `POST /api/v1/projects/{id}/process`: encola la cola; `409 queue_already_active` / `nothing_to_process`.
+- `GET /api/v1/projects/{id}/export`: ZIP con los resultados.
+- Modo `complex`: `POST /projects/{id}/pages` admite un ZIP solo con 1 imagen (`400 single_image_required` si hay más).
+- Los proyectos devuelven `stage_order` según el modo (`fast`: upload, colorize, export).
