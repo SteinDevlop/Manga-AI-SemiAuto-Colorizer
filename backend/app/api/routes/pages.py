@@ -8,6 +8,7 @@ Endpoints:
 from __future__ import annotations
 
 import mimetypes
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -19,10 +20,12 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError, ForbiddenError, NotFoundError
 from app.core.logging import get_logger
 from app.infrastructure.storage.service import StorageService
+from app.modules.ingest import IngestError, ingest_inputs, limits_from_settings, save_upload_stream
 from app.modules.page_analysis.repositories import PageRepository
 from app.modules.projects.repositories import ProjectRepository
 from fastapi import APIRouter, Form, HTTPException, UploadFile, status
 from fastapi import Path as PathParam
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,91 +60,92 @@ async def upload_page(
         )
 
     settings = get_settings()
+    limits = limits_from_settings(settings)
 
-    # Validate mime type before reading the file.
-    if file.content_type not in ACCEPTED_MIME_TYPES:
-        logger.warning("Tipo de archivo no permitido: %s", file.content_type)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={
-                "code": "invalid_file_type",
-                "message": "Tipo de archivo no permitido. Use PNG, JPEG o WebP.",
-                "accepted": ACCEPTED_MIME_TYPES,
-            },
-        )
-
-    # Save uploaded file to a temporary location for hashing + storage.
+    # Copia en streaming a disco y valida por CONTENIDO (el nombre y el
+    # Content-Type que declara el cliente no deciden nada).
+    workdir = Path(tempfile.mkdtemp(prefix="page_ingest_"))
     try:
-        with tempfile.NamedTemporaryFile(
-            delete=False, suffix=Path(file.filename or "upload").suffix
-        ) as tmp:
-            tmp.write(await file.read())
-            tmp_path = Path(tmp.name)
-
-        # Validate maximum size.
-        if tmp_path.stat().st_size > settings.MAX_UPLOAD_BYTES:
-            logger.warning("Archivo excede el tamaño máximo: %s bytes", tmp_path.stat().st_size)
-            try:
-                Path(tmp_path).unlink(missing_ok=True)
-            except Exception:
-                pass
+        raw = workdir / "upload.bin"
+        try:
+            await save_upload_stream(file, raw, limits.max_archive_bytes)
+        except IngestError as exc:
             raise HTTPException(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 detail={
-                    "code": "file_too_large",
-                    "message": f"El archivo excede el tamaño máximo de {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
-                    "max_bytes": settings.MAX_UPLOAD_BYTES,
+                    "code": exc.code,
+                    "message": exc.message,
+                    "max_bytes": limits.max_file_bytes,
                 },
+            ) from exc
+        batch = await run_in_threadpool(
+            ingest_inputs, [(file.filename or "pagina", raw)], workdir, limits
+        )
+        if len(batch.candidates) != 1:
+            result = batch.results[0]
+            if result.get("kind") == "archive" and len(batch.candidates) > 1:
+                code = "single_image_required"
+                message = (
+                    f"El modo Completo admite una imagen. Este ZIP trae {len(batch.candidates)}; "
+                    "usa el modo Rápido o crea un proyecto por imagen."
+                )
+            else:
+                code = str(result.get("code") or "invalid_image")
+                message = str(
+                    result.get("message")
+                    or "No se encontró ninguna imagen válida (PNG, JPEG o WebP)."
+                )
+                if result.get("kind") == "archive" and not result.get("code"):
+                    code, message = "no_valid_images", "El ZIP no contiene ninguna imagen válida."
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"code": code, "message": message, "details": {"results": batch.results}},
             )
+        cand = batch.candidates[0]
+        tmp_path = cand.path
+        upload_name = cand.display_name
+        upload_mime = cand.info.mime
+        upload_ext = cand.info.extension
+        upload_w, upload_h = cand.info.width, cand.info.height
+    except BaseException:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
 
+    try:
         storage = StorageService()
         page_repo = PageRepository(session)
 
         # Compute hash BEFORE storing to disk.
-        hash_sha256 = storage.sha256_of_file(tmp_path)
+        hash_sha256 = cand.info.sha256
 
-        # Check for duplicate page hash BEFORE persisting to DB.
-        existing = await page_repo.get_by_hash(hash_sha256=hash_sha256)
-        allow_duplicate_hash = False
+        # La unicidad es por proyecto: la misma imagen puede existir en otros proyectos.
+        existing = await page_repo.get_by_project_hash(UUID(project_id), hash_sha256)
         if existing:
-            if str(existing.project_id) == project_id:
-                # Misma imagen, mismo proyecto: retornar la existente (evitar duplicado real).
-                logger.warning(
-                    "Hash duplicado detectado para el mismo proyecto: %s — reutilizando página existente",
-                    hash_sha256,
-                )
-                # Clean up the duplicate uploaded file since we won't keep it.
-                try:
-                    Path(tmp_path).unlink(missing_ok=True)
-                except Exception:
-                    pass
-                return {
-                    "id": existing.id,
-                    "project_id": existing.project_id,
-                    "nombre_archivo_original": existing.nombre_archivo_original,
-                    "hash_sha256": existing.hash_sha256,
-                    "ruta_archivo": existing.ruta_archivo,
-                    "mime_type": existing.mime_type,
-                    "ancho": existing.ancho,
-                    "alto": existing.alto,
-                    "tamano_bytes": existing.tamano_bytes,
-                    "estado": existing.estado,
-                    "created_at": existing.created_at,
-                }
-            else:
-                # Misma imagen, proyecto diferente: crear una página nueva para este proyecto.
-                logger.warning(
-                    "Hash duplicado para proyecto diferente: %s — creando página nueva para %s",
-                    hash_sha256,
-                    project_id,
-                )
-                allow_duplicate_hash = True
+            # Misma imagen, mismo proyecto: devolver la existente (sin duplicar).
+            logger.warning(
+                "Hash duplicado en el mismo proyecto: %s; se reutiliza la página existente",
+                hash_sha256,
+            )
+            return {
+                "id": existing.id,
+                "project_id": existing.project_id,
+                "nombre_archivo_original": existing.nombre_archivo_original,
+                "hash_sha256": existing.hash_sha256,
+                "ruta_archivo": existing.ruta_archivo,
+                "mime_type": existing.mime_type,
+                "ancho": existing.ancho,
+                "alto": existing.alto,
+                "tamano_bytes": existing.tamano_bytes,
+                "estado": existing.estado,
+                "created_at": existing.created_at,
+            }
 
         # Store the original page image (only if hash is new).
         saved = storage.save(
             source_path=tmp_path,
             artifact_type="originals",
-            original_name=file.filename,
+            original_name=upload_name,
+            extension=upload_ext,
         )
 
         # Create the page record.
@@ -152,11 +156,11 @@ async def upload_page(
                 nombre_archivo_original=saved["nombre_original"],
                 hash_sha256=hash_sha256,
                 ruta_archivo=saved["ruta_archivo"],
-                mime_type=file.content_type,
-                ancho=None,
-                alto=None,
+                mime_type=upload_mime,
+                ancho=upload_w,
+                alto=upload_h,
                 tamano_bytes=saved["tamano_bytes"],
-                allow_duplicate_hash=allow_duplicate_hash,
+                allow_duplicate_hash=True,
             )
         )
 
@@ -174,7 +178,8 @@ async def upload_page(
                 preview = storage.save(
                     thumb_tmp.name,
                     artifact_type="previews",
-                    original_name=f"thumb_{file.filename}",
+                    original_name="thumb.jpg",
+                    extension=".jpg",
                 )
                 try:
                     Path(thumb_tmp.name).unlink(missing_ok=True)
@@ -206,19 +211,16 @@ async def upload_page(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=exc.message,
         ) from exc
-    except AppError:
+    except (AppError, HTTPException):
         raise
     except Exception as exc:  # pragma: no cover - infra failure path
         logger.exception("Error al subir página: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc) or "Failed to upload page.",
+            detail="Failed to upload page.",
         ) from exc
     finally:
-        try:
-            tmp_path.unlink(missing_ok=True)  # type: ignore[name-defined]
-        except Exception:  # pragma: no cover - cleanup best effort
-            logger.warning("No se pudo limpiar el archivo temporal")
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 @router.get("/{project_id}")

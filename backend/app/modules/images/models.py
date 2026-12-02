@@ -13,16 +13,14 @@ from __future__ import annotations
 import uuid
 
 from app.infrastructure.database.base import Base
-from sqlalchemy import BigInteger, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 #: Valid processing modes for a project. Immutable after creation.
 PROCESSING_MODE_FAST: str = "fast"
 PROCESSING_MODE_COMPLEX: str = "complex"
 
-VALID_PROCESSING_MODES: frozenset[str] = frozenset(
-    {PROCESSING_MODE_FAST, PROCESSING_MODE_COMPLEX}
-)
+VALID_PROCESSING_MODES: frozenset[str] = frozenset({PROCESSING_MODE_FAST, PROCESSING_MODE_COMPLEX})
 
 #: Per-image colorization status values.
 IMAGE_STATUS_PENDING: str = "pending"
@@ -53,6 +51,7 @@ class Image(Base):
     """
 
     __tablename__ = "images"
+    __table_args__ = (UniqueConstraint("project_id", "hash_sha256", name="uq_images_project_hash"),)
 
     project_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),
@@ -60,16 +59,14 @@ class Image(Base):
         index=True,
     )
     nombre_archivo_original: Mapped[str] = mapped_column(String, nullable=False)
-    hash_sha256: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    hash_sha256: Mapped[str] = mapped_column(String, nullable=False, index=True)
     ruta_archivo: Mapped[str] = mapped_column(String, nullable=False)
     mime_type: Mapped[str | None] = mapped_column(String, nullable=True)
     ancho: Mapped[int | None] = mapped_column(Integer, nullable=True)
     alto: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tamano_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     orden: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    estado: Mapped[str] = mapped_column(
-        String, nullable=False, default=IMAGE_STATUS_PENDING
-    )
+    estado: Mapped[str] = mapped_column(String, nullable=False, default=IMAGE_STATUS_PENDING)
     resultado_ruta: Mapped[str | None] = mapped_column(String, nullable=True)
     error_info: Mapped[str | None] = mapped_column(Text, nullable=True)
 

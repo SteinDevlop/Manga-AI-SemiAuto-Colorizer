@@ -67,6 +67,7 @@ class StorageService:
         source_path: str | Path,
         artifact_type: str,
         original_name: str | None = None,
+        extension: str | None = None,
     ) -> dict[str, Any]:
         """Guarda un archivo bajo ``<root>/<artifact_type>/`` con nombre seguro.
 
@@ -83,7 +84,8 @@ class StorageService:
 
         target_dir = self._artifact_dir(artifact_type)
         artifact_id = uuid.uuid4()
-        ext = self._safe_extension(original_name or source.name)
+        # ``extension`` (derivada del formato real) tiene prioridad sobre el nombre.
+        ext = extension if extension else self._safe_extension(original_name or source.name)
         target_path = target_dir / f"{artifact_id}{ext}"
 
         shutil.copy2(source, target_path)

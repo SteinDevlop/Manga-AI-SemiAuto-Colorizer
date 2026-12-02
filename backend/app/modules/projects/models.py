@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from app.infrastructure.database.base import Base
 from app.modules.page_analysis.models import Panel
-from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 if TYPE_CHECKING:
@@ -31,9 +31,7 @@ class Project(Base):
 
     nombre: Mapped[str] = mapped_column(String, nullable=False)
     descripcion: Mapped[str | None] = mapped_column(Text, nullable=True)
-    processing_mode: Mapped[str] = mapped_column(
-        String, nullable=False, default="complex"
-    )
+    processing_mode: Mapped[str] = mapped_column(String, nullable=False, default="complex")
     current_stage: Mapped[str] = mapped_column(String, nullable=False, default="upload")
     status: Mapped[str] = mapped_column(String, nullable=False, default="en_progreso")
     stage_progress: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
@@ -61,6 +59,7 @@ class Page(Base):
     """
 
     __tablename__ = "pages"
+    __table_args__ = (UniqueConstraint("project_id", "hash_sha256", name="uq_pages_project_hash"),)
 
     project_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),
@@ -68,7 +67,7 @@ class Page(Base):
         index=True,
     )
     nombre_archivo_original: Mapped[str] = mapped_column(String, nullable=False)
-    hash_sha256: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    hash_sha256: Mapped[str] = mapped_column(String, nullable=False, index=True)
     ruta_archivo: Mapped[str] = mapped_column(String, nullable=False)
     mime_type: Mapped[str | None] = mapped_column(String, nullable=True)
     ancho: Mapped[int | None] = mapped_column(Integer, nullable=True)

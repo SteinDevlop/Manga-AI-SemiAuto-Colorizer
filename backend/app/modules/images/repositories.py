@@ -8,60 +8,65 @@ persisted; no binary image content is stored in the database.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 from uuid import UUID
 
-from app.modules.images.models import Image, IMAGE_STATUS_PENDING
+from app.modules.images.models import IMAGE_STATUS_PENDING, Image
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-
-#: Natural-sort key: splits filename into alternating non-digit / digit runs.
-#: Digit runs compare as integers (``2`` < ``10``); non-digit runs compare
-#: case-insensitively. A final tie-breaker uses the full filename and then the
-#: creation timestamp so ordering is fully deterministic.
+#: Natural-sort key: separa el nombre en tramos de texto / dígitos. Los tramos
+#: numéricos se comparan como enteros (``2`` < ``10``); el texto se compara sin
+#: distinguir mayúsculas y con normalización Unicode. Un marcador de fin que
+#: ordena primero hace que ``a1`` vaya antes que ``a1b``.
 _FILENAME_SPLIT_RE = re.compile(r"(\d+)")
+_END_MARKER: tuple = (-1, 0, "")
 
 
 def natural_sort_key(filename: str) -> tuple:
-    """Return a sort key for natural numeric ordering of a filename.
+    """Clave de orden natural para un nombre de archivo o ruta.
 
-    Embedded integer runs are compared numerically (``page_2.png`` <
-    ``page_10.png``). Comparison is case-insensitive. Ties are broken by
-    the full filename, then by upload order (the caller appends the
-    timestamp/id as the final tuple element).
+    Los números incrustados se comparan numéricamente (``page_2.png`` <
+    ``page_10.png``) y las mayúsculas no importan. Los empates exactos los
+    resuelve quien llama (posición de llegada).
     """
-    parts = _FILENAME_SPLIT_RE.split(filename)
+    text = unicodedata.normalize("NFKC", filename)
     key: list[tuple] = []
-    for part in parts:
+    for part in _FILENAME_SPLIT_RE.split(text):
         if part == "":
             continue
         if part.isdigit():
             key.append((1, int(part), ""))
         else:
-            key.append((0, 0, part.lower()))
-    # Tie-breaker: full filename, case-insensitive (consistent with the
-    # case-insensitive rule). Upload order (timestamp) breaks remaining ties.
-    key.append((2, 0, filename.lower()))
+            key.append((0, 0, part.casefold()))
+    key.append(_END_MARKER)
     return tuple(key)
+
+
+def order_indices(names: list[str]) -> list[int]:
+    """Posición (0..N-1) de cada nombre tras ordenar de forma natural.
+
+    Trabaja sobre la LISTA (no un diccionario por nombre), así los nombres
+    repetidos conservan posiciones distintas; el desempate es el orden de
+    llegada.
+    """
+    ranked = sorted(range(len(names)), key=lambda i: (natural_sort_key(names[i]), i))
+    positions = [0] * len(names)
+    for pos, idx in enumerate(ranked):
+        positions[idx] = pos
+    return positions
 
 
 def compute_orden_positions(
     items: list[tuple[str, str]],
 ) -> list[tuple[str, int]]:
-    """Compute persisted ``orden`` positions for a batch of images.
+    """Calcula ``orden`` para un lote de ``(nombre, marca_de_llegada)``.
 
-    Args:
-        items: list of ``(nombre_archivo_original, created_at_iso)`` tuples.
-            The timestamp is used as the final tie-breaker (upload order).
-
-    Returns:
-        list of ``(nombre_archivo_original, orden)`` with ``orden`` starting
-        at 0, sorted by natural filename order then upload order.
+    Devuelve ``[(nombre, orden)]`` ordenado por nombre natural y, a igualdad,
+    por la marca de llegada.
     """
-    decorated = [
-        (nombre, ts, natural_sort_key(nombre) + (ts,)) for nombre, ts in items
-    ]
+    decorated = [(nombre, ts, natural_sort_key(nombre) + (ts,)) for nombre, ts in items]
     decorated.sort(key=lambda x: x[2])
     return [(nombre, idx) for idx, (nombre, _ts, _key) in enumerate(decorated)]
 
@@ -111,6 +116,25 @@ class ImageRepository:
         await self.session.commit()
         await self.session.refresh(image)
         return image
+
+    async def create_many(self, rows: list[dict[str, Any]]) -> list[Image]:
+        """Inserta todas las imágenes en UNA transacción (todo o nada)."""
+        images = [Image(**{"estado": IMAGE_STATUS_PENDING, **row}) for row in rows]
+        try:
+            self.session.add_all(images)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        for image in images:
+            await self.session.refresh(image)
+        return images
+
+    async def hashes_for_project(self, project_id: UUID) -> set[str]:
+        """Hashes SHA-256 de las imágenes ya guardadas en el proyecto."""
+        stmt: Select = select(Image.hash_sha256).where(Image.project_id == project_id)
+        result = await self.session.execute(stmt)
+        return set(result.scalars().all())
 
     async def update(self, image_id: UUID, **kwargs: Any) -> Image | None:
         """Update the attributes of the image with the given id."""
