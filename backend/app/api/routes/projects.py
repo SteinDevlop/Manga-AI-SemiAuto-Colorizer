@@ -65,6 +65,8 @@ router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 
 _PROJECT_ID_PATH = PathParam(...)
 _IMAGE_ID_PATH = PathParam(...)
+_FILES_FORM = File(...)
+_MODEL_ID_QUERY = Query(None, description="ID del modelo del Model Registry para la colorización.")
 
 
 def _progress_percentage(
@@ -226,7 +228,7 @@ async def create_project(
 )
 async def upload_images(
     project_id: UUID = _PROJECT_ID_PATH,
-    files: List[UploadFile] = File(...),
+    files: List[UploadFile] = _FILES_FORM,
     session: AsyncSession = get_session_dep,
 ) -> dict[str, Any]:
     """Sube imágenes y/o archivos ZIP/CBZ a un proyecto.
@@ -484,9 +486,7 @@ async def list_project_images(
 )
 async def process_project(
     project_id: UUID = _PROJECT_ID_PATH,
-    model_id: UUID | None = Query(
-        None, description="ID del modelo del Model Registry para la colorización."
-    ),
+    model_id: UUID | None = _MODEL_ID_QUERY,
     infer_size: int = Query(768, description="Resolución de inferencia (512, 768 o 1024)."),
     session: AsyncSession = get_session_dep,
 ) -> dict[str, Any]:

@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { api, API_BASE } from "../api/client";
+import { api, API_BASE, type ProjectImage } from "../api/client";
 import { StagePlaceholder } from "./StagePlaceholder";
 import { Upload } from "../pages/Upload";
 import { AnalysisStage } from "../pages/stages/AnalysisStage";
@@ -15,7 +15,9 @@ import { ColorizeStage } from "../pages/stages/ColorizeStage";
 import { ExportStage } from "../pages/stages/ExportStage";
 import { CharacterStage } from "../pages/stages/CharacterStage";
 import { MaskStage } from "../pages/stages/MaskStage";
+import { FastColorizeStage, FastExportStage } from "../pages/stages/FastStages";
 
+/** Orden del modo Completo. El orden real viene del backend (`stage_order`). */
 export const STAGE_ORDER: string[] = [
   "upload",
   "analysis",
@@ -63,6 +65,12 @@ const projectCover = (p: string | null) => {
   return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='260'><rect width='200' height='260' fill='%23efece4'/><rect x='12' y='12' width='176' height='104' fill='%23fff' stroke='%23111' stroke-width='2'/><rect x='12' y='128' width='176' height='120' fill='%23fff' stroke='%23111' stroke-width='2'/></svg>";
 };
 
+/** Etapas del proyecto según su modo (con respaldo al orden completo). */
+export function stageOrderOf(project: { stage_order?: string[]; processing_mode?: string }): string[] {
+  if (project.stage_order && project.stage_order.length) return project.stage_order;
+  return project.processing_mode === "fast" ? ["upload", "colorize", "export"] : STAGE_ORDER;
+}
+
 export type ProjectDetail = {
   id: string;
   nombre: string;
@@ -82,22 +90,9 @@ export type ProjectDetail = {
     analysis_id: string | null;
     analysis_estado: string | null;
   }>;
-  images: Array<{
-    id: string;
-    project_id: string;
-    nombre_archivo_original: string;
-    hash_sha256: string;
-    ruta_archivo: string;
-    mime_type: string | null;
-    ancho: number | null;
-    alto: number | null;
-    tamano_bytes: number | null;
-    orden: number;
-    estado: string;
-    resultado_ruta: string | null;
-    error_info: string | null;
-    created_at: string | null;
-  }>;
+  images: ProjectImage[];
+  /** Etapas del modo del proyecto (fast: upload, colorize, export). */
+  stage_order?: string[];
 };
 
 export function ProjectLayout() {
@@ -141,8 +136,9 @@ export function ProjectLayout() {
   useEffect(() => {
     if (!project || !stageParam || !projectId) return;
 
-    const currentIdx = STAGE_ORDER.indexOf(project.current_stage);
-    const targetIdx = STAGE_ORDER.indexOf(stageParam);
+    const order = stageOrderOf(project);
+    const currentIdx = order.indexOf(project.current_stage);
+    const targetIdx = order.indexOf(stageParam);
     let allowed = false;
     if (targetIdx === -1) {
       allowed = false;
@@ -190,10 +186,10 @@ export function ProjectLayout() {
     );
   }
 
-  const currentIdx = STAGE_ORDER.indexOf(project.current_stage);
+  const stages = stageOrderOf(project);
+  const currentIdx = stages.indexOf(project.current_stage);
   const progress = project.stage_progress ?? [];
   const isCompleted = (s: string) => progress.includes(s);
-  const isPending = (s: string) => !isCompleted(s) && STAGE_ORDER.indexOf(s) > currentIdx;
 
   const handleComplete = async () => {
     if (!projectId || transitioning || project.status === "completado") return;
@@ -225,7 +221,7 @@ export function ProjectLayout() {
   const isClickable = (s: string) => {
     if (s === project.current_stage) return false;
     if (s === "upload" && isCompleted(s)) return false; // no retornable
-    return isCompleted(s) && STAGE_ORDER.indexOf(s) < currentIdx;
+    return isCompleted(s) && stages.indexOf(s) < currentIdx;
   };
 
   // Mapa de etapa -> componente. Character y Mask consumen sus endpoints HTTP
@@ -236,8 +232,8 @@ export function ProjectLayout() {
     character: CharacterStage,
     mask: MaskStage,
     approve: ApproveStage,
-    colorize: ColorizeStage,
-    export: ExportStage,
+    colorize: project.processing_mode === "fast" ? FastColorizeStage : ColorizeStage,
+    export: project.processing_mode === "fast" ? FastExportStage : ExportStage,
   };
   const StageComponent = stageComponentMap[stageParam ?? project.current_stage] ?? StagePlaceholder;
 
@@ -270,7 +266,7 @@ export function ProjectLayout() {
           Flujo del proyecto
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          {STAGE_ORDER.map((s, i) => {
+          {stages.map((s, i) => {
             const completed = isCompleted(s);
             const active = s === project.current_stage;
             const clickable = isClickable(s);

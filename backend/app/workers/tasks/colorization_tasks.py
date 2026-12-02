@@ -36,7 +36,11 @@ from app.infrastructure.database.session import async_session_factory as async_s
 from app.infrastructure.storage.service import StorageService
 from app.modules.colorization.repositories import ColorizationJobRepository
 from app.modules.colorization.states import is_terminal, is_valid_transition
-from app.modules.images.models import IMAGE_STATUS_DONE, IMAGE_STATUS_FAILED, IMAGE_STATUS_PROCESSING, Image
+from app.modules.images.models import (
+    IMAGE_STATUS_DONE,
+    IMAGE_STATUS_FAILED,
+    IMAGE_STATUS_PROCESSING,
+)
 from app.modules.images.repositories import ImageRepository
 from app.modules.page_analysis.models import Analysis
 from app.modules.projects.models import Page
@@ -692,7 +696,9 @@ def _resolve_colorization_model(model_id: str) -> dict[str, Any]:
             async with async_session() as session:
                 manifest = await ModelManifestRepository(session).get(manifest_id=UUID(model_id))
                 if manifest is None or not manifest.is_active:
-                    raise NotFoundError(message="El modelo seleccionado ya no existe o está inactivo.")
+                    raise NotFoundError(
+                        message="El modelo seleccionado ya no existe o está inactivo."
+                    )
                 if (manifest.familia or "").strip().lower() not in {
                     "colorizacion",
                     "colorización",
@@ -714,7 +720,7 @@ def _resolve_colorization_model(model_id: str) -> dict[str, Any]:
                 }
 
         return _run_async(_resolve())
-    except (NotFoundError, ConflictError) as exc:
+    except (NotFoundError, ConflictError):
         raise
     except Exception as exc:  # pragma: no cover - infra failure
         raise InternalError(
@@ -767,13 +773,21 @@ def _run_single_colorization(
             palette={},
         )
     except ModelUnavailableError as exc:
-        _run_async(_update_image(image_id, estado=IMAGE_STATUS_FAILED, error_info=f"Model unavailable: {exc.reason}"))
+        _run_async(
+            _update_image(
+                image_id, estado=IMAGE_STATUS_FAILED, error_info=f"Model unavailable: {exc.reason}"
+            )
+        )
         raise InternalError(
             message="Colorization model unavailable",
             details={"image_id": image_id, "error": str(exc)},
         ) from exc
     except Exception as exc:
-        _run_async(_update_image(image_id, estado=IMAGE_STATUS_FAILED, error_info=f"Colorization failed: {exc}"))
+        _run_async(
+            _update_image(
+                image_id, estado=IMAGE_STATUS_FAILED, error_info=f"Colorization failed: {exc}"
+            )
+        )
         raise InternalError(
             message="Colorization failed",
             details={"image_id": image_id, "error": str(exc)},
@@ -883,7 +897,11 @@ def colorize_image(
 
     if not model_id:
         _run_async(
-            _update_image(image_id, estado=IMAGE_STATUS_FAILED, error_info="No se indicó un modelo del Model Registry.")
+            _update_image(
+                image_id,
+                estado=IMAGE_STATUS_FAILED,
+                error_info="No se indicó un modelo del Model Registry.",
+            )
         )
         raise ConflictError(
             message="No se indicó un modelo del Model Registry para esta colorización."
@@ -957,7 +975,10 @@ def process_fast_project(
             details={"project_id": project_id, "error": str(exc)},
         ) from exc
 
-    images_sorted = sorted(images, key=lambda img: img.orden)
+    # Las imágenes ya colorizadas no se reprocesan (reintentos y subidas incrementales).
+    images_sorted = sorted(
+        (img for img in images if img.estado != IMAGE_STATUS_DONE), key=lambda img: img.orden
+    )
     total = len(images_sorted)
     done_count = 0
     failed_count = 0
