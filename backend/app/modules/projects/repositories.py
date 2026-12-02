@@ -3,6 +3,9 @@
 Provides ``get``, ``list``, ``create``, ``update``, ``delete`` and ``exists``
 operations backed by an injected SQLAlchemy async session. Only metadata is
 persisted; no binary image content is stored in the database.
+
+``processing_mode`` is immutable after creation: any attempt to update it is
+rejected with ``ValueError``.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from app.core.exceptions import ValidationError
 from app.modules.projects.models import Project
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,8 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 class ProjectRepository:
     """Repository for ``Project`` aggregates.
 
-    A project owns many pages. Lookups are performed by UUID primary key and,
-    for uniqueness enforcement, by project name.
+    A project owns many pages and many images. Lookups are performed by UUID
+    primary key and, for uniqueness enforcement, by project name.
     """
 
     def __init__(self, session: AsyncSession) -> None:
@@ -46,10 +50,26 @@ class ProjectRepository:
         return project
 
     async def update(self, project_id: UUID, **kwargs: Any) -> Project | None:
-        """Update the attributes of the project with the given id."""
+        """Update the attributes of the project with the given id.
+
+        ``processing_mode`` is immutable: it cannot be changed after creation.
+        """
         project = await self.get(project_id)
         if project is None:
             return None
+        if "processing_mode" in kwargs:
+            requested = kwargs["processing_mode"]
+            if requested is not None and requested != project.processing_mode:
+                raise ValidationError(
+                    message="processing_mode is immutable after project creation.",
+                    details={
+                        "field": "processing_mode",
+                        "reason": "immutable_after_creation",
+                        "current": project.processing_mode,
+                        "requested": requested,
+                    },
+                )
+            kwargs.pop("processing_mode", None)
         for key, value in kwargs.items():
             setattr(project, key, value)
         await self.session.commit()

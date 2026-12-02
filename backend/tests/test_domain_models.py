@@ -23,6 +23,7 @@ def test_base_metadata_registers_all_tables():
         "mask_artifacts",
         "colorization_jobs",
         "model_manifests",
+        "images",
     }
     registered = set(Base.metadata.tables.keys())
     missing = expected - registered
@@ -30,12 +31,19 @@ def test_base_metadata_registers_all_tables():
 
 
 def test_project_has_expected_columns():
-    """Project model must have nombre and descripcion columns."""
+    """Project model must have nombre, descripcion, and processing_mode columns."""
     from app.modules.projects.models import Project
 
     mapper = inspect(Project)
     columns = {c.name for c in mapper.columns}
-    assert {"id", "nombre", "descripcion", "created_at", "updated_at"}.issubset(columns)
+    assert {
+        "id",
+        "nombre",
+        "descripcion",
+        "processing_mode",
+        "created_at",
+        "updated_at",
+    }.issubset(columns)
 
 
 def test_page_has_project_foreign_key():

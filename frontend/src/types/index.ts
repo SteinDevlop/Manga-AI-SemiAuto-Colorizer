@@ -112,6 +112,8 @@ export type ColorizationJob = {
   mensaje?: string;
   ruta_resultado?: string;
   version_modelo?: string;
+  infer_size?: number;
+  ram_estimado_mb?: number;
   created_at: string;
   updated_at: string;
 };

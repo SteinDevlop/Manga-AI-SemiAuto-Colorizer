@@ -10,6 +10,7 @@ import uuid
 from typing import Optional
 
 from app.infrastructure.database.base import Base
+from app.modules.character_analysis.models import CharacterAppearance
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -61,5 +62,6 @@ class ColorizationJob(Base):
     ruta_resultado: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     version_modelo: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     parametros: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    infer_size: Mapped[int | None] = mapped_column(Integer, default=768, nullable=True, server_default="768")
 
     analysis: Mapped["Analysis"] = relationship("Analysis")

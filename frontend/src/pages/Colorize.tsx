@@ -1,6 +1,7 @@
 /* SUMI Colorize Center — real inference via local U-Net (F08). */
 import { useState, useEffect } from "react";
 import { api } from "../api/client";
+import type { ColorizationJob } from "../types";
 
 const stages = [
   { pct: 10, msg: "Stage: queued — job created" },
@@ -10,26 +11,39 @@ const stages = [
   { pct: 100, msg: "Stage: completed — result ready" },
 ];
 
+const INFER_SIZES = [
+  { value: 512, label: "512 px", ramMb: 500, desc: "Rápido, menos detalle" },
+  { value: 768, label: "768 px", ramMb: 700, desc: "Equilibrio calidad/velocidad" },
+  { value: 1024, label: "1024 px", ramMb: 950, desc: "Máximo detalle, más lento" },
+];
+
 export default function Colorize() {
   const [analysisId, setAnalysisId] = useState("");
+  const [inferSize, setInferSize] = useState<number>(768);
   const [running, setRunning] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [idx, setIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [resultUrl, setResultUrl] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<string | null>(null);
+  const [ramEstimado, setRamEstimado] = useState<number | null>(null);
+
+  const selectedOption = INFER_SIZES.find((o) => o.value === inferSize) ?? INFER_SIZES[1];
 
   const startColorization = async () => {
     setError(null);
     setResultUrl(null);
     setJobStatus(null);
     setIdx(0);
+    setRamEstimado(selectedOption.ramMb);
     setRunning(true);
 
     try {
-      const data = await api.createColorization(analysisId);
+      const data = await api.createColorization(analysisId, undefined, inferSize);
       setJobId(data.job_id);
       setJobStatus(data.estado);
+      if (data.infer_size) setInferSize(data.infer_size);
+      if (data.ram_estimado_mb) setRamEstimado(data.ram_estimado_mb);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setRunning(false);
@@ -57,6 +71,8 @@ export default function Colorize() {
         else if (estado === "failed") nextIdx = 5;
 
         setIdx(nextIdx);
+        if (data.infer_size) setInferSize(data.infer_size);
+        if (data.ram_estimado_mb) setRamEstimado(data.ram_estimado_mb);
 
         if (estado === "completed") {
           const blob = await api.downloadColorization(jobId);
@@ -84,15 +100,30 @@ export default function Colorize() {
           <span className="eyebrow">07 // Asynchronous Execution</span>
           <h1 className="h1">Colorization <em>Center</em></h1>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <input
             type="text"
             placeholder="Analysis ID"
             value={analysisId}
             onChange={(e) => setAnalysisId(e.target.value)}
             disabled={running}
-            style={{ padding: "6px 10px", fontSize: "0.85rem" }}
+            style={{ padding: "6px 10px", fontSize: "0.85rem", minWidth: "200px" }}
           />
+          <label style={{ fontSize: "0.8rem", color: "var(--ink-muted)", whiteSpace: "nowrap" }}>
+            Infer size:
+          </label>
+          <select
+            value={inferSize}
+            onChange={(e) => setInferSize(Number(e.target.value))}
+            disabled={running}
+            style={{ padding: "4px 8px", fontSize: "0.85rem" }}
+          >
+            {INFER_SIZES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label} — est. RAM {o.ramMb} MB
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className="btn btn-vermilion"
@@ -118,9 +149,14 @@ export default function Colorize() {
               Job: {jobId ? jobId.slice(0, 8) + "…" : "—"}
             </strong>
           </div>
-          <span className={`badge ${running ? "badge-running" : "badge-approved"}`}>
-            {jobStatus || (running ? "Colorizing" : "Idle")}
-          </span>
+          <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "0.8rem", color: "var(--ink-muted)" }}>
+              Estimado RAM: <strong>{ramEstimado ?? selectedOption.ramMb} MB</strong>
+            </span>
+            <span className={`badge ${running ? "badge-running" : "badge-approved"}`}>
+              {jobStatus || (running ? "Colorizing" : "Idle")}
+            </span>
+          </div>
         </div>
 
         <div className="progress-track">

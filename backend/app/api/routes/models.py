@@ -21,7 +21,7 @@ from typing import Any
 from uuid import UUID
 
 from app.ai_engine.adapters.modelos import resolve_adapter
-from app.api.deps import get_current_admin, get_session_dep
+from app.api.deps import get_current_admin, get_session_dep, file_none_dep
 from app.application.use_cases.get_model import GetModelInput, GetModelUseCase
 from app.application.use_cases.list_models import ListModelsInput, ListModelsUseCase
 from app.application.use_cases.register_model import RegisterModelInput, RegisterModelUseCase
@@ -34,7 +34,7 @@ from app.core.exceptions import AppError, ConflictError, NotFoundError, Validati
 from app.core.logging import get_logger
 from app.infrastructure.storage.service import StorageService
 from app.modules.model_registry.repositories import ModelManifestRepository
-from fastapi import APIRouter, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 

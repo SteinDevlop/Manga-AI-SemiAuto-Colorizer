@@ -2,19 +2,8 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-
-type ProjectCard = {
-  id: string;
-  nombre: string;
-  descripcion: string | null;
-  created_at: string | null;
-  updated_at: string | null;
-  tipo: string | null;
-  portada: string | null;
-  current_stage: string;
-  status: string;
-  progreso: number;
-};
+import NewProjectFlow from "../components/NewProjectFlow";
+import { type ProjectCard, projectCover, stageLabel } from "../utils/projectUi";
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -33,9 +22,6 @@ export default function Dashboard() {
       updated_at: string | null;
     }>;
   } | null>(null);
-  const [nombre, setNombre] = useState("");
-  const [descripcion, setDescripcion] = useState("");
-  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
@@ -65,41 +51,6 @@ export default function Dashboard() {
     };
   }, []);
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setCreating(true);
-    try {
-      const created = await api.createProject(nombre.trim(), descripcion.trim() || undefined);
-      setProjects([created as unknown as ProjectCard, ...projects]);
-      setNombre("");
-      setDescripcion("");
-      navigate(`/projects/${created.id}`);
-    } catch (err) {
-      const code = (err as { cause?: { code?: string } })?.cause?.code;
-      setError(
-        code === "conflict"
-          ? "Ya existe un proyecto con ese nombre. Elige otro nombre."
-          : err instanceof Error ? err.message : "Error creando proyecto",
-      );
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const stageLabel = (s: string) => {
-    const labels: Record<string, string> = {
-      upload: "Subida",
-      analysis: "Análisis",
-      character: "Personajes",
-      mask: "Máscara",
-      approve: "Aprobación",
-      colorize: "Colorización",
-      export: "Exportar",
-    };
-    return labels[s] || s;
-  };
-
   const statusBadge = (status: string) => {
     const conf: Record<string, string> = {
       en_progreso: "badge badge-running",
@@ -108,11 +59,6 @@ export default function Dashboard() {
       procesando: "badge badge-running",
     };
     return conf[status] || "badge";
-  };
-
-  const projectCover = (p: ProjectCard) => {
-    if (p.portada) return p.portada;
-    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='400'><rect width='300' height='400' fill='%23efece4'/><rect x='16' y='16' width='268' height='120' fill='%23fff' stroke='%23111' stroke-width='2'/><rect x='16' y='148' width='268' height='236' fill='%23fff' stroke='%23111' stroke-width='2'/></svg>";
   };
 
   return (
@@ -125,7 +71,7 @@ export default function Dashboard() {
             Resumen del estado de tus proyectos y trabajos de colorización.
           </p>
         </div>
-        <button type="button" className="btn-vermilion" onClick={() => navigate("/projects")}>
+        <button type="button" className="btn-vermilion" onClick={() => navigate("/projects", { state: { focusNew: true } })}>
           + Nuevo proyecto
         </button>
       </div>
@@ -140,26 +86,7 @@ export default function Dashboard() {
         <p style={{ color: "var(--ink-muted)" }}>Cargando panel…</p>
       ) : (
         <>
-          <form onSubmit={handleCreate} style={{ marginBottom: 28, display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <input
-              type="text"
-              placeholder="Nombre del proyecto"
-              value={nombre}
-              onChange={(e) => setNombre(e.target.value)}
-              required
-              style={{ padding: "9px 18px", fontSize: "0.82rem", border: "1px solid var(--border)", background: "var(--surface)", flex: 1, minWidth: 200 }}
-            />
-            <input
-              type="text"
-              placeholder="Descripción (opcional)"
-              value={descripcion}
-              onChange={(e) => setDescripcion(e.target.value)}
-              style={{ padding: "9px 18px", fontSize: "0.82rem", border: "1px solid var(--border)", background: "var(--surface)", flex: 1, minWidth: 200 }}
-            />
-            <button type="submit" className="btn btn-vermilion" disabled={creating}>
-              {creating ? "Creando…" : "Crear proyecto"}
-            </button>
-          </form>
+          <NewProjectFlow onCreated={(created) => setProjects((prev) => [created as unknown as ProjectCard, ...prev])} />
 
           <span className="eyebrow" style={{ marginBottom: 12 }}>
             Métricas
@@ -210,7 +137,7 @@ export default function Dashboard() {
               <p style={{ color: "var(--ink-muted)", maxWidth: 440, margin: "0 auto 24px" }}>
                 Importa páginas de manga en blanco y negro, valida identidades y máscaras, y genera láminas colorizadas.
               </p>
-              <button type="button" className="btn-vermilion" onClick={() => navigate("/projects")}>
+              <button type="button" className="btn-vermilion" onClick={() => navigate("/projects", { state: { focusNew: true } })}>
                 Crear tu primer proyecto
               </button>
             </div>

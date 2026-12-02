@@ -92,7 +92,7 @@ export function Layout() {
           <div className="topbar-right" style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <span style={{ color: "var(--ink-muted)", fontSize: "0.85rem" }}>{user?.email}</span>
             <button className="btn btn-outline btn-sm" onClick={() => { signOut(); navigate("/login", { replace: true }); }}>Cerrar sesión</button>
-            <button className="btn btn-vermilion btn-sm" onClick={() => navigate("/projects")}>+ Nuevo proyecto</button>
+            <button className="btn btn-vermilion btn-sm" onClick={() => navigate("/projects", { state: { focusNew: true } })}>+ Nuevo proyecto</button>
           </div>
         </header>
 

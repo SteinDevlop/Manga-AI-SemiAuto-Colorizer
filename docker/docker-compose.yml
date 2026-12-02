@@ -119,15 +119,36 @@ services:
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND}
       CELERY_QUEUES: ${WORKER_CPU_QUEUES}
       STORAGE_ROOT: /app/data
-      SUMI_COLORIZATION_CHECKPOINT: /app/data/models/033961b3-e9b7-4d53-9229-f9d0c1428e05.onnx
+      SUMI_COLORIZATION_CHECKPOINT: /app/data/models/v6_generator_light.onnx
       SUMI_COLORIZATION_RESULTS_DIR: /app/artifacts/results
     depends_on:
       redis:
         condition: service_healthy
     networks:
       - manga-internal
-    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "${WORKER_CPU_QUEUES}", "-n", "cpu@%h", "--concurrency", "1"]
+    # --concurrency 1: una sola inferencia a la vez (cada una pide 2+ GB).
+    # --max-tasks-per-child 1: el proceso hijo se recicla tras cada tarea, asi el
+    #   heap/arena de ONNX Runtime y numpy vuelve al SO y no se acumula entre jobs.
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "${WORKER_CPU_QUEUES}", "-n", "cpu@%h", "--concurrency", "1", "--max-tasks-per-child", "1"]
+    # Memoria: la inferencia ONNX sobre paginas ~1808x1280 supera los 4G anteriores
+    # (OOM kill, exit 137). El limite por defecto subio a 12g para soportar
+    # infer_size=1024 sin OOM; ajusta WORKER_CPU_MEM_LIMIT en docker/.env si
+    # necesitas mas (o menos) RAM. El estimado de RAM por pagina se muestra en el
+    # frontend al elegir infer_size (512 ~500 MB, 768 ~700 MB, 1024 ~950 MB).
+    mem_limit: ${WORKER_CPU_MEM_LIMIT:-12g}
+    memswap_limit: ${WORKER_CPU_MEMSWAP_LIMIT:-16g}
+    shm_size: 1g
+    oom_score_adj: 500
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: ${WORKER_CPU_MEM_LIMIT:-12g}
+        reservations:
+          memory: ${WORKER_CPU_MEM_RESERVATION:-4g}
     volumes:
+      - ../ml:/app/ml
+      - ../backend/data/models:/app/data/models
       - ./data:/app/data
       - ./artifacts/checkpoints:/app/artifacts/checkpoints
     healthcheck:

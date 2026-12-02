@@ -19,11 +19,13 @@ regenerating artifacts. Heavy inference is intentionally not executed here
 from __future__ import annotations
 
 import asyncio
+import gc
 import time
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+from app.ai_engine.adapters.onnx.colorization_engine import OnnxColorizationEngine
 from app.ai_engine.adapters.real.colorization_engine import (
     ModelUnavailableError,
     RealColorizationEngine,
@@ -34,6 +36,12 @@ from app.infrastructure.database.session import async_session_factory as async_s
 from app.infrastructure.storage.service import StorageService
 from app.modules.colorization.repositories import ColorizationJobRepository
 from app.modules.colorization.states import is_terminal, is_valid_transition
+from app.modules.images.models import (
+    IMAGE_STATUS_DONE,
+    IMAGE_STATUS_FAILED,
+    IMAGE_STATUS_PROCESSING,
+)
+from app.modules.images.repositories import ImageRepository
 from app.modules.page_analysis.models import Analysis
 from app.modules.projects.models import Page
 from app.workers.celery_app import celery_app
@@ -507,12 +515,24 @@ def colorize_page(
             details={"job_id": job_id, "error": str(exc)},
         ) from exc
 
-    # Run real inference with the local U-Net (CPU) or ONNX model.
-    engine = RealColorizationEngine(
-        checkpoint_path=selected_model["path"],
-        model_version=selected_model["version"],
-        model_format=selected_model.get("formato", "pt"),
-    )
+    # Run real inference with the local U-Net (CPU .pt) or ONNX model.
+    # Para .onnx se usa OnnxColorizationEngine (inspirado en manga-light-colorizer).
+    # infer_size se lee del trabajo (configurable desde el frontend; default 768).
+    modelo_formato = selected_model.get("formato", "pt")
+    infer_size = int(getattr(job, "infer_size", None) or 768)
+    if modelo_formato == "onnx":
+        engine = OnnxColorizationEngine(
+            checkpoint_path=selected_model["path"],
+            model_version=selected_model["version"],
+            infer_size=infer_size,
+            ort_device="cpu",
+        )
+    else:
+        engine = RealColorizationEngine(
+            checkpoint_path=selected_model["path"],
+            model_version=selected_model["version"],
+            model_format=modelo_formato,
+        )
     try:
         # Pasar los inputs opcionales SAM y WD14 al engine
         # Estos se pondrán None por defecto y el engine los rellenará con ceros
@@ -553,28 +573,39 @@ def colorize_page(
         ) from exc
 
     # Persist result artifact via storage service and mark job completed.
-    storage = StorageService()
-    try:
-        saved = storage.save(
-            source_path=engine_result["ruta_resultado"],
-            artifact_type="results",
-            original_name=f"colorized_{job_id}.png",
-        )
-    except Exception as exc:  # pragma: no cover - storage failure path
+    # OnnxColorizationEngine ya guarda el resultado vía StorageService
+    # interno y retorna artifact_id; en ese caso no se guarda dos veces.
+    engine_params = engine_result.get("parametros", {}) or {}
+    already_stored = bool(engine_params.get("artifact_id"))
+    if already_stored:
+        saved = {
+            "ruta_archivo": engine_result["ruta_resultado"],
+            "artifact_id": engine_params["artifact_id"],
+            "hash_sha256": engine_params.get("storage_hash"),
+        }
+    else:
+        storage = StorageService()
         try:
-            _run_async(
-                _update_job(
-                    job_id,
-                    estado="failed",
-                    mensaje=f"Failed to store result: {exc}",
-                )
+            saved = storage.save(
+                source_path=engine_result["ruta_resultado"],
+                artifact_type="results",
+                original_name=f"colorized_{job_id}.png",
             )
-        except Exception:  # pragma: no cover - best-effort failure record
-            pass
-        raise InternalError(
-            message="Failed to store colorization result",
-            details={"job_id": job_id, "error": str(exc)},
-        ) from exc
+        except Exception as exc:  # pragma: no cover - storage failure path
+            try:
+                _run_async(
+                    _update_job(
+                        job_id,
+                        estado="failed",
+                        mensaje=f"Failed to store result: {exc}",
+                    )
+                )
+            except Exception:  # pragma: no cover - best-effort failure record
+                pass
+            raise InternalError(
+                message="Failed to store colorization result",
+                details={"job_id": job_id, "error": str(exc)},
+            ) from exc
 
     try:
         _run_async(
@@ -613,3 +644,431 @@ def colorize_page(
         "finished_at": _now_iso(),
     }
     return result
+
+
+async def _fetch_image(image_id: str) -> Any:
+    """Fetch the :class:`Image` for ``image_id``."""
+    async with async_session() as session:
+        repo = ImageRepository(session)
+        return await repo.get(UUID(image_id))
+
+
+async def _update_image(
+    image_id: str,
+    *,
+    estado: str | None = None,
+    resultado_ruta: str | None = None,
+    error_info: str | None = None,
+) -> Any:
+    """Persist status/result/error on an image row."""
+    async with async_session() as session:
+        repo = ImageRepository(session)
+        kwargs: dict[str, Any] = {}
+        if estado is not None:
+            kwargs["estado"] = estado
+        if resultado_ruta is not None:
+            kwargs["resultado_ruta"] = resultado_ruta
+        if error_info is not None:
+            kwargs["error_info"] = error_info
+        return await repo.update(UUID(image_id), **kwargs)
+
+
+def _release_memory() -> None:
+    """Libera memoria tras cada imagen: garbage collection y caché de frameworks."""
+    gc.collect()
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _resolve_colorization_model(model_id: str) -> dict[str, Any]:
+    """Resolve an active colorization manifest from the Model Registry."""
+    from app.modules.model_registry.repositories import ModelManifestRepository
+
+    try:
+        from app.core.exceptions import ConflictError, NotFoundError
+
+        async def _resolve() -> dict[str, Any]:
+            async with async_session() as session:
+                manifest = await ModelManifestRepository(session).get(manifest_id=UUID(model_id))
+                if manifest is None or not manifest.is_active:
+                    raise NotFoundError(
+                        message="El modelo seleccionado ya no existe o está inactivo."
+                    )
+                if (manifest.familia or "").strip().lower() not in {
+                    "colorizacion",
+                    "colorización",
+                    "colorization",
+                }:
+                    raise ConflictError(
+                        message="El modelo seleccionado no pertenece a la tarea de colorización."
+                    )
+                if manifest.formato not in {"pt", "onnx"} or not (manifest.capacidades or {}).get(
+                    "ruta_archivo"
+                ):
+                    raise ConflictError(
+                        message="El pipeline de colorización requiere un modelo local (.pt o .onnx) registrado."
+                    )
+                return {
+                    "path": manifest.capacidades["ruta_archivo"],
+                    "version": manifest.version,
+                    "formato": manifest.formato,
+                }
+
+        return _run_async(_resolve())
+    except (NotFoundError, ConflictError):
+        raise
+    except Exception as exc:  # pragma: no cover - infra failure
+        raise InternalError(
+            message="Failed to resolve colorization model",
+            details={"error": str(exc)},
+        ) from exc
+
+
+def _run_single_colorization(
+    image_id: str,
+    image_path: str,
+    model_id: str,
+    infer_size: int,
+) -> dict[str, Any]:
+    """Ejecuta la colorización de una única imagen (lógica compartida).
+
+    No usa Celery: puede llamarse directamente desde ``process_fast_project``
+    sin riesgo de deadlock. Actualiza el estado de la imagen y libera memoria
+    antes de retornar.
+    """
+    # Mark as processing.
+    _run_async(
+        _update_image(
+            image_id,
+            estado=IMAGE_STATUS_PROCESSING,
+        )
+    )
+
+    selected_model = _resolve_colorization_model(model_id)
+
+    modelo_formato = selected_model.get("formato", "pt")
+    if modelo_formato == "onnx":
+        engine = OnnxColorizationEngine(
+            checkpoint_path=selected_model["path"],
+            model_version=selected_model["version"],
+            infer_size=int(infer_size),
+            ort_device="cpu",
+        )
+    else:
+        engine = RealColorizationEngine(
+            checkpoint_path=selected_model["path"],
+            model_version=selected_model["version"],
+            model_format=modelo_formato,
+        )
+
+    try:
+        engine_result = engine.colorize(
+            image_path=image_path,
+            mask_references=[],
+            palette={},
+        )
+    except ModelUnavailableError as exc:
+        _run_async(
+            _update_image(
+                image_id, estado=IMAGE_STATUS_FAILED, error_info=f"Model unavailable: {exc.reason}"
+            )
+        )
+        raise InternalError(
+            message="Colorization model unavailable",
+            details={"image_id": image_id, "error": str(exc)},
+        ) from exc
+    except Exception as exc:
+        _run_async(
+            _update_image(
+                image_id, estado=IMAGE_STATUS_FAILED, error_info=f"Colorization failed: {exc}"
+            )
+        )
+        raise InternalError(
+            message="Colorization failed",
+            details={"image_id": image_id, "error": str(exc)},
+        ) from exc
+
+    # Persist result via storage service.
+    engine_params = engine_result.get("parametros", {}) or {}
+    already_stored = bool(engine_params.get("artifact_id"))
+    if already_stored:
+        saved = {
+            "ruta_archivo": engine_result["ruta_resultado"],
+            "artifact_id": engine_params["artifact_id"],
+            "hash_sha256": engine_params.get("storage_hash"),
+        }
+    else:
+        storage = StorageService()
+        try:
+            saved = storage.save(
+                source_path=engine_result["ruta_resultado"],
+                artifact_type="results",
+                original_name=f"colorized_{image_id}.png",
+            )
+        except Exception as exc:
+            _run_async(
+                _update_image(
+                    image_id,
+                    estado=IMAGE_STATUS_FAILED,
+                    error_info=f"Failed to store result: {exc}",
+                )
+            )
+            raise InternalError(
+                message="Failed to store colorization result",
+                details={"image_id": image_id, "error": str(exc)},
+            ) from exc
+
+    # Mark image done and release memory.
+    _run_async(
+        _update_image(
+            image_id,
+            estado=IMAGE_STATUS_DONE,
+            resultado_ruta=saved["ruta_archivo"],
+            error_info=None,
+        )
+    )
+    _release_memory()
+
+    return {
+        "image_id": image_id,
+        "status": "completed",
+        "state": IMAGE_STATUS_DONE,
+        "progress": 100,
+        "ruta_resultado": saved["ruta_archivo"],
+        "version_modelo": engine_result["version_modelo"],
+        "artifact_id": saved["artifact_id"],
+        "storage_hash": saved["hash_sha256"],
+    }
+
+
+@celery_app.task(
+    bind=True,
+    name="app.workers.tasks.colorize_image",
+    base=ColorizationTask,
+    queue="WORKER_CPU_QUEUES",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def colorize_image(
+    self: Task,
+    image_id: str,
+    model_id: str,
+    infer_size: int = 768,
+) -> dict[str, Any]:
+    """Colorize a single image (fast mode), skipping all analysis steps.
+
+    Runs only the colorization model. Updates the image row:
+    pending -> queued -> processing -> done | failed.
+
+    Heavy inference runs here; memory is released before returning so the
+    next image (in the same or another project) starts with a clean budget.
+    """
+    task_id = self.request.id
+
+    # Idempotency: fetch current image state.
+    try:
+        image = _run_async(_fetch_image(image_id))
+    except Exception as exc:  # pragma: no cover - infra failure path
+        raise InternalError(
+            message="Failed to read image state",
+            details={"image_id": image_id, "error": str(exc)},
+        ) from exc
+
+    if image is None:
+        raise NotFoundError(
+            message=f"Image {image_id} not found",
+            details={"image_id": image_id},
+        )
+
+    current_state = getattr(image, "estado", "pending")
+    if current_state in {IMAGE_STATUS_DONE, IMAGE_STATUS_FAILED}:
+        return {
+            "image_id": image_id,
+            "status": "skipped",
+            "reason": f"Image already in terminal state '{current_state}'",
+            "state": current_state,
+            "task_id": task_id,
+        }
+
+    if not model_id:
+        _run_async(
+            _update_image(
+                image_id,
+                estado=IMAGE_STATUS_FAILED,
+                error_info="No se indicó un modelo del Model Registry.",
+            )
+        )
+        raise ConflictError(
+            message="No se indicó un modelo del Model Registry para esta colorización."
+        )
+
+    try:
+        return _run_single_colorization(
+            image_id=image_id,
+            image_path=image.ruta_archivo,
+            model_id=model_id,
+            infer_size=infer_size,
+        )
+    except (ConflictError, InternalError, NotFoundError):
+        raise
+    except Exception as exc:  # pragma: no cover - unexpected failure
+        raise InternalError(
+            message="Colorization failed",
+            details={"image_id": image_id, "error": str(exc)},
+        ) from exc
+
+
+@celery_app.task(
+    bind=True,
+    name="app.workers.tasks.process_fast_project",
+    base=ColorizationTask,
+    queue="WORKER_CPU_QUEUES",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def process_fast_project(
+    self: Task,
+    project_id: str,
+    model_id: str,
+    infer_size: int = 768,
+) -> dict[str, Any]:
+    """Process all images of a fast project sequentially.
+
+    Runs one colorization per image in persisted ``orden`` order, calling the
+    colorization logic directly (no Celery subtask, avoiding deadlock on the
+    concurrency=1 worker). Only one image is in memory at any time; memory is
+    released after each. A failed image is marked ``failed`` and the batch
+    continues with the next.
+
+    This task runs on the GPU worker (concurrency=1), so images from different
+    projects never run in parallel.
+    """
+    task_id = self.request.id
+
+    # Fetch the project and its images in orden order.
+    try:
+        from app.modules.projects.repositories import ProjectRepository
+
+        async def _load() -> list:
+            async with async_session() as session:
+                project = await ProjectRepository(session).get(UUID(project_id))
+                if project is None:
+                    raise NotFoundError(message=f"Project {project_id} not found.")
+                if project.processing_mode != "fast":
+                    raise ConflictError(
+                        message=f"Project {project_id} is not a fast project.",
+                        details={"project_id": project_id, "mode": project.processing_mode},
+                    )
+                image_repo = ImageRepository(session)
+                images = await image_repo.list_by_project(UUID(project_id))
+                return images
+
+        images = _run_async(_load())
+    except Exception as exc:  # pragma: no cover - infra failure
+        raise InternalError(
+            message="Failed to load project images",
+            details={"project_id": project_id, "error": str(exc)},
+        ) from exc
+
+    # Las imágenes ya colorizadas no se reprocesan (reintentos y subidas incrementales).
+    images_sorted = sorted(
+        (img for img in images if img.estado != IMAGE_STATUS_DONE), key=lambda img: img.orden
+    )
+    total = len(images_sorted)
+    done_count = 0
+    failed_count = 0
+    results: list[dict[str, Any]] = []
+
+    for index, image in enumerate(images_sorted, start=1):
+        image_id = str(image.id)
+
+        # Mark as queued.
+        try:
+            _run_async(_update_image(image_id, estado="queued"))
+        except Exception:  # pragma: no cover - infra failure
+            pass
+
+        # Emit progress event.
+        self.update_state(
+            state="PROGRESS",
+            meta=_progress_event(
+                job_id=project_id,
+                stage="colorizing",
+                progress=int(round((index - 1) / total * 100)) if total else 100,
+                message=f"Processing image {index}/{total}: {image.nombre_archivo_original}",
+                task_id=task_id,
+            ),
+        )
+
+        # Run colorization directly (no Celery subtask -> no deadlock).
+        try:
+            color_result = _run_single_colorization(
+                image_id=image_id,
+                image_path=image.ruta_archivo,
+                model_id=model_id,
+                infer_size=int(infer_size),
+            )
+        except Exception as exc:
+            # Mark this image as failed and continue with the next.
+            error_msg = str(exc)
+            try:
+                _run_async(
+                    _update_image(
+                        image_id,
+                        estado=IMAGE_STATUS_FAILED,
+                        error_info=error_msg,
+                    )
+                )
+            except Exception:  # pragma: no cover - best effort
+                pass
+            failed_count += 1
+            results.append(
+                {
+                    "image_id": image_id,
+                    "nombre_archivo_original": image.nombre_archivo_original,
+                    "orden": image.orden,
+                    "status": "failed",
+                    "error": error_msg,
+                },
+            )
+            continue
+
+        done_count += 1
+        results.append(
+            {
+                "image_id": image_id,
+                "nombre_archivo_original": image.nombre_archivo_original,
+                "orden": image.orden,
+                "status": "done",
+                "ruta_resultado": color_result.get("ruta_resultado"),
+                "version_modelo": color_result.get("version_modelo"),
+            },
+        )
+
+    # Final progress.
+    self.update_state(
+        state="PROGRESS",
+        meta=_progress_event(
+            job_id=project_id,
+            stage="completed",
+            progress=100,
+            message=f"Processed {total} images: {done_count} done, {failed_count} failed.",
+            task_id=task_id,
+        ),
+    )
+
+    return {
+        "project_id": project_id,
+        "status": "completed",
+        "total": total,
+        "done": done_count,
+        "failed": failed_count,
+        "results": results,
+        "task_id": task_id,
+        "finished_at": _now_iso(),
+    }

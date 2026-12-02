@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     MAX_UPLOAD_BYTES: int = 50 * 1024 * 1024  # 50 MB por defecto para páginas
     MAX_MODEL_UPLOAD_BYTES: int = 500 * 1024 * 1024  # 500 MB para archivos de modelo (.pt/.onnx)
 
+    # Ingesta de imágenes y archivos ZIP/CBZ (por petición)
+    MAX_BATCH_FILES: int = 500  # archivos enviados en una misma petición
+    MAX_ARCHIVE_BYTES: int = 1024 * 1024 * 1024  # 1 GiB por archivo ZIP
+    MAX_ARCHIVE_ENTRIES: int = 2000  # entradas por ZIP
+    MAX_ARCHIVE_UNCOMPRESSED_BYTES: int = 4 * 1024 * 1024 * 1024  # 4 GiB descomprimidos por ZIP
+    MAX_IMAGE_PIXELS: int = 120_000_000  # ancho x alto máximo por imagen
+
     # Cifrado de secretos (S17): clave base para Fernet. En producción debe
     # definirse mediante variable de entorno ENCRYPTION_KEY.
     ENCRYPTION_KEY: str = ""
