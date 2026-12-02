@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict, deque
 
-from app.api.deps import get_session_dep, login_form_dep
+from app.api.deps import get_session_dep, login_form_dep, get_current_user_dep
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.security import (

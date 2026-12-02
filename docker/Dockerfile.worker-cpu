@@ -15,7 +15,19 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # Limitar hilos y memoria de librerías numéricas para evitar OOM en contenedor
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    VECLIB_MAXIMUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    NUMBA_NUM_THREADS=1 \
+    # glibc: menos arenas y devolver memoria al SO; reduce fragmentacion con
+    # tensores grandes de ONNX Runtime/numpy/OpenCV (pico de RAM mas bajo).
+    MALLOC_ARENA_MAX=2 \
+    MALLOC_TRIM_THRESHOLD_=131072 \
+    MALLOC_MMAP_THRESHOLD_=131072
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libpq-dev curl ca-certificates \
@@ -29,7 +41,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY backend/ ./backend
 
 # Copiar código ML necesario para la inferencia (el volumen ./ml no sincroniza en Windows).
-COPY ml/models/ /app/ml/models/
+# COPY ml/models/ /app/ml/models/
 
 # Los checkpoints se montan desde docker/artifacts/checkpoints en Compose.
 # No copiar pesos al construir: el Model Registry administra los modelos y el

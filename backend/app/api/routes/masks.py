@@ -20,7 +20,7 @@ from app.infrastructure.storage.service import StorageService
 from app.modules.character_analysis.repositories import CharacterAppearanceRepository
 from app.modules.colorization.repositories import MaskArtifactRepository
 from app.modules.page_analysis.repositories import AnalysisRepository
-from fastapi import Form, UploadFile
+from fastapi import APIRouter, Form, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel, Field

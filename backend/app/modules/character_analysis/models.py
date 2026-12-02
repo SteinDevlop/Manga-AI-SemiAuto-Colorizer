@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 
 from app.infrastructure.database.base import Base
+from app.modules.projects.models import Page
 from sqlalchemy import Float, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 

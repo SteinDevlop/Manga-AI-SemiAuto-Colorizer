@@ -18,7 +18,7 @@ vi.mock("../api/client", () => ({
 describe("Projects", () => {
   it("muestra lista de proyectos cargados desde la API", async () => {
     vi.mocked(api.listProjects).mockResolvedValueOnce([
-      { id: "1", nombre: "Proyecto A", descripcion: "Desc", created_at: "2026-01-01", updated_at: "2026-01-01", tipo: null, portada: null, current_stage: "upload", status: "en_progreso", progreso: 0 },
+      { id: "1", nombre: "Proyecto A", descripcion: "Desc", processing_mode: "complex", created_at: "2026-01-01", updated_at: "2026-01-01", tipo: null, portada: null, current_stage: "upload", status: "en_progreso", progreso: 0 },
     ]);
 
     render(

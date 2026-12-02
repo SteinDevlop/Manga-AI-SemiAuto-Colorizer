@@ -18,6 +18,34 @@ export default function Jobs() {
   }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [canceling, setCanceling] = useState<string | null>(null);
+  const [relaunching, setRelaunching] = useState<string | null>(null);
+
+  const handleCancel = async (jobId: string) => {
+    setCanceling(jobId);
+    try {
+      await api.cancelColorization(jobId);
+      const data = await api.listColorizations();
+      setJobs(data);
+    } catch (err: any) {
+      setError(err?.message || "Failed to cancel job.");
+    } finally {
+      setCanceling(null);
+    }
+  };
+
+  const handleRelaunch = async (jobId: string, newModelId?: string) => {
+    setRelaunching(jobId);
+    try {
+      await api.relaunchColorization(jobId, newModelId);
+      const data = await api.listColorizations();
+      setJobs(data);
+    } catch (err: any) {
+      setError(err?.message || "Failed to relaunch job.");
+    } finally {
+      setRelaunching(null);
+    }
+  };
 
   useEffect(() => {
     api.listColorizations()
@@ -115,6 +143,7 @@ export default function Jobs() {
               <th>Model</th>
               <th>Result</th>
               <th>Created</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -143,6 +172,38 @@ export default function Jobs() {
                 </td>
                 <td style={{ fontSize: "0.85rem", color: "var(--ink-muted)" }}>
                   {job.created_at ? new Date(job.created_at).toLocaleString() : "—"}
+                </td>
+                <td style={{ fontSize: "0.85rem", whiteSpace: "nowrap" }}>
+                  {(!["completed", "cancelled"].includes(job.estado?.toLowerCase())) ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        title="Reintentar con modelo actual"
+                        onClick={() => handleRelaunch(job.job_id)}
+                        disabled={relaunching === job.job_id}
+                      >
+                        <span className="btn-text">Relaunch</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        title="Reintentar con modelo diferente"
+                        onClick={() => {
+                          const modelId = window.prompt(
+                            "Enter model ID to relaunch with:",
+                            ""
+                          );
+                          if (modelId) {
+                            handleRelaunch(job.job_id, modelId);
+                          }
+                        }}
+                        disabled={relaunching === job.job_id}
+                      >
+                        <span className="btn-text">Relaunch&nbsp;...</span>
+                      </button>
+                    </>
+                  ) : null}
                 </td>
               </tr>
             ))}

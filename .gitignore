@@ -7,7 +7,10 @@ __pycache__/
 .codegraph/*
 # C extensions
 *.so
-
+manga-light-colorizer/
+.codegraph/
+*.onnx
+*.pt
 # Distribution / packaging
 .Python
 build/

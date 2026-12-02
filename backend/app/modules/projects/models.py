@@ -9,10 +9,15 @@ are stored -- no binary image content is kept in the database.
 from __future__ import annotations
 
 import uuid
+from typing import TYPE_CHECKING
 
 from app.infrastructure.database.base import Base
+from app.modules.page_analysis.models import Panel
 from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+if TYPE_CHECKING:
+    from app.modules.images.models import Image
 
 
 class Project(Base):
@@ -26,6 +31,9 @@ class Project(Base):
 
     nombre: Mapped[str] = mapped_column(String, nullable=False)
     descripcion: Mapped[str | None] = mapped_column(Text, nullable=True)
+    processing_mode: Mapped[str] = mapped_column(
+        String, nullable=False, default="complex"
+    )
     current_stage: Mapped[str] = mapped_column(String, nullable=False, default="upload")
     status: Mapped[str] = mapped_column(String, nullable=False, default="en_progreso")
     stage_progress: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
@@ -35,6 +43,12 @@ class Project(Base):
         "Page",
         back_populates="project",
         cascade="all, delete-orphan",
+    )
+    images: Mapped[list["Image"]] = relationship(
+        "Image",
+        back_populates="project",
+        cascade="all, delete-orphan",
+        order_by="Image.orden",
     )
 
 

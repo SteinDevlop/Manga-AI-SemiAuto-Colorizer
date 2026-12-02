@@ -1,9 +1,15 @@
 /* Etapa Upload dentro de un proyecto.
  *
- * Selecciona y sube la imagen original del proyecto, genera la miniatura de
- * portada (backend), marca la etapa Upload como completada y avanza a
- * Analysis. Upload no es retornable: una vez completada no se puede volver a
- * subir para ese proyecto.
+ * Selecciona y sube una o varias imágenes originales del proyecto, genera
+ * las miniaturas de portada (backend), registra cada imagen con su posición
+ * de ordenación persistida y estado "pending". Upload no es retornable:
+ * una vez completada no se puede volver a subir para ese proyecto.
+ *
+ * Comportamiento por modo de procesamiento:
+ *  - complex: subida de archivo único vía endpoint legacy (/pages/upload),
+ *    crea un Page y avanza a Análisis.
+ *  - fast: subida multi-archivo vía endpoint /images, crea registros Image,
+ *    salta el Análisis y avanza directamente a Colorización.
  */
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
@@ -15,14 +21,20 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 
 type UploadStatus = "idle" | "uploading" | "done" | "error";
 
+type FileResult = {
+  file: File;
+  status: "idle" | "uploading" | "done" | "error";
+  error: string | null;
+};
+
 export function Upload() {
   const { id: projectIdParam } = useParams<{ id: string }>();
   const projectId = projectIdParam ?? "";
   const navigate = useNavigate();
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [file, setFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [fileResults, setFileResults] = useState<FileResult[]>([]);
   const [status, setStatus] = useState<UploadStatus>("idle");
   const [progress, setProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -49,79 +61,141 @@ export function Upload() {
     return () => { cancelled = true; };
   }, [projectId]);
 
-  useEffect(() => {
-    if (preview) return () => { URL.revokeObjectURL(preview); };
-    return undefined;
-  }, [preview]);
+  const isUploadDone = status === "done" || (project?.stage_progress.includes("upload"));
+  const isFast = project?.processing_mode === "fast";
 
-  // Restablecer scroll al entrar a la ruta.
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [projectId]);
-
+  // Validar archivos al seleccionarlos.
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     setUploadError(null);
-    const selected = event.target.files?.[0] ?? null;
-    setFile(selected);
-    if (!selected) {
-      setPreview(null);
+    const selected = Array.from(event.target.files ?? []);
+    if (!selected.length) {
+      setFiles([]);
+      setFileResults([]);
       return;
     }
-    if (!ACCEPTED_MIME_TYPES.includes(selected.type)) {
-      setUploadError("Tipo de archivo no permitido. Use PNG, JPEG o WebP.");
-      setPreview(null);
-      setFile(null);
+
+    // Modo complex: solo un archivo.
+    if (!isFast && selected.length > 1) {
+      setUploadError("El modo complejo solo admite una imagen por proyecto.");
+      setFiles([]);
+      setFileResults([]);
       return;
     }
-    if (selected.size > MAX_UPLOAD_BYTES) {
-      setUploadError(`El archivo excede ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`);
-      setPreview(null);
-      setFile(null);
-      return;
+
+    const invalid: File[] = [];
+    const valid: File[] = [];
+
+    for (const f of selected) {
+      if (!ACCEPTED_MIME_TYPES.includes(f.type)) {
+        invalid.push(f);
+      } else if (f.size > MAX_UPLOAD_BYTES) {
+        invalid.push(f);
+      } else {
+        valid.push(f);
+      }
     }
-    setPreview(URL.createObjectURL(selected as File));
+
+    if (invalid.length) {
+      const names = invalid.map((f) => f.name).join(", ");
+      setUploadError(
+        `Archivos no válidos (tipo o tamaño): ${names}. Use PNG/JPEG/WebP de hasta 50 MB.`,
+      );
+    }
+
+    setFiles(valid);
+    setFileResults(
+      valid.map((f) => ({ file: f, status: "idle" as const, error: null })),
+    );
+  };
+
+  const handleRemoveFile = (index: number) => {
+    setFiles((prev) => prev.filter((_, i) => i !== index));
+    setFileResults((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setUploadError(null);
     setProgress(0);
-    if (!file) {
-      setUploadError("Selecciona una imagen para subir.");
-      return;
-    }
-    if (!ACCEPTED_MIME_TYPES.includes(file.type)) {
-      setUploadError("Tipo de archivo no permitido. Use PNG, JPEG o WebP.");
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setUploadError(`El archivo excede ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`);
+    if (!files.length) {
+      setUploadError("Selecciona al menos una imagen para subir.");
       return;
     }
 
     setStatus("uploading");
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("project_id", projectId);
+    setFileResults(
+      files.map((f) => ({ file: f, status: "uploading" as const, error: null })),
+    );
 
     // Indicador de progreso simulado durante la subida.
     let t = 0;
     const iv = setInterval(() => {
-      t = Math.min(t + 12, 90);
+      t = Math.min(t + 10, 90);
       setProgress(t);
     }, 100);
 
     try {
-      await api.uploadFile(formData);
-      setProgress(100);
-      // Marcar Upload como completada y avanzar a Analysis (Fase 1, defecto 0.9).
-      await api.transitionStage(projectId, "complete", "upload");
-      setStatus("done");
-      navigate(`/projects/${projectId}/analysis`);
+      if (isFast) {
+        // --- Modo fast: subida multi-archivo vía /images (crea registros Image) ---
+        const result = await api.uploadImages(projectId, files);
+        setProgress(100);
+
+        const storedByName = new Map(
+          result.stored.map((s) => [s.nombre_archivo_original, s]),
+        );
+        const errorsByName = new Map(
+          result.errors.map((e) => [e.filename, e.message]),
+        );
+
+        setFileResults((prev) =>
+          prev.map((fr) => {
+            const stored = storedByName.get(fr.file.name);
+            if (stored) {
+              return { ...fr, status: "done" as const };
+            }
+            const err = errorsByName.get(fr.file.name);
+            return {
+              ...fr,
+              status: "error" as const,
+              error: err || "Error desconocido al subir.",
+            };
+          }),
+        );
+
+        if (result.stored_count > 0) {
+          await api.transitionStage(projectId, "complete", "upload");
+          setStatus("done");
+          // Fast salta el Análisis: ir directamente a Colorización.
+          navigate(`/projects/${projectId}/colorize`);
+        } else {
+          setStatus("error");
+          setUploadError("No se pudo subir ninguna imagen.");
+        }
+      } else {
+        // --- Modo complex: archivo único vía endpoint legacy /pages/upload ---
+        const file = files[0];
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("project_id", projectId);
+
+        await api.uploadFile(formData);
+        setProgress(100);
+
+        setFileResults((prev) =>
+          prev.map((fr) => ({ ...fr, status: "done" as const })),
+        );
+
+        await api.transitionStage(projectId, "complete", "upload");
+        setStatus("done");
+        navigate(`/projects/${projectId}/analysis`);
+      }
     } catch (err) {
       setStatus("error");
+      setFileResults((prev) =>
+        prev.map((fr) => ({ ...fr, status: "error" as const, error: err instanceof Error ? err.message : "Error al subir." })),
+      );
       setUploadError(
-        err instanceof Error ? err.message : "Error al subir la página.",
+        err instanceof Error ? err.message : "Error al subir las imágenes.",
       );
     } finally {
       clearInterval(iv);
@@ -129,7 +203,9 @@ export function Upload() {
     }
   };
 
-  const isUploadDone = status === "done" || (project?.stage_progress.includes("upload"));
+  const maxSizeMB = MAX_UPLOAD_BYTES / (1024 * 1024);
+  const nextLabel = isFast ? "Continuar a Colorización" : "Continuar a Análisis";
+  const nextRoute = isFast ? `/projects/${projectId}/colorize` : `/projects/${projectId}/analysis`;
 
   if (loading) {
     return (
@@ -140,7 +216,7 @@ export function Upload() {
   }
 
   // Upload ya completada para este proyecto.
-  if (isUploadDone && !file) {
+  if (isUploadDone && !files.length) {
     return (
       <section className="screen is-active" id="screen-upload">
         <div className="page-head">
@@ -148,15 +224,15 @@ export function Upload() {
             <span className="eyebrow">1. Subida</span>
             <h1 className="h1">Subida completada</h1>
             <p style={{ color: "var(--ink-muted)", marginTop: 6 }}>
-              La imagen ya fue subida y la etapa Upload está cumplida.
+              Las imágenes ya fueron subidas y la etapa Upload está cumplida.
             </p>
           </div>
           <button
             type="button"
             className="btn-vermilion"
-            onClick={() => navigate(`/projects/${projectId}/analysis`)}
+            onClick={() => navigate(nextRoute)}
           >
-            Ir a Análisis
+            {nextLabel}
           </button>
         </div>
       </section>
@@ -168,10 +244,11 @@ export function Upload() {
       <div className="page-head">
         <div>
           <span className="eyebrow">1. Subida</span>
-          <h1 className="h1">Sube la página del manga</h1>
+          <h1 className="h1">Sube las imágenes del proyecto</h1>
           <p style={{ color: "var(--ink-muted)", marginTop: 6 }}>
-            Selecciona la imagen original en blanco y negro. Se generará una
-            miniatura como portada del proyecto.
+            {isFast
+              ? "Selecciona una o varias imágenes en blanco y negro. Se procesarán en orden numérico natural (2.png antes de 10.png). El modo Fast salta el Análisis y va directo a Colorización."
+              : "Selecciona la imagen original en blanco y negro. Se generará una miniatura como portada del proyecto."}
           </p>
         </div>
       </div>
@@ -189,37 +266,75 @@ export function Upload() {
         </div>
       )}
 
-      <form className="form" onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 14, maxWidth: 560 }}>
+      <form className="form" onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 14, maxWidth: 700 }}>
         <div className="form-field">
-          <label htmlFor="page-file" style={{ display: "block", fontWeight: 600, marginBottom: 6 }}>
-            Imagen original
+          <label htmlFor="project-files" style={{ display: "block", fontWeight: 600, marginBottom: 6 }}>
+            Imágenes originales
           </label>
           <input
-            id="page-file"
+            id="project-files"
             type="file"
             accept="image/png,image/jpeg,image/webp"
+            multiple={isFast}
             onChange={handleFileChange}
             disabled={status === "uploading"}
           />
-          {file && (
-            <p style={{ fontSize: "0.82rem", color: "var(--ink-muted)", marginTop: 4 }}>
-              {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MB
-            </p>
+          {files.length > 0 && (
+            <div style={{ marginTop: 8, fontSize: "0.82rem", color: "var(--ink-muted)" }}>
+              {files.length} archivo(s) seleccionado(s) ·
+              {(files.reduce((s, f) => s + f.size, 0) / 1024 / 1024).toFixed(2)} MB
+              {!isFast && " (modo complejo: un solo archivo)"}
+            </div>
           )}
-          {preview && (
-            <div style={{ marginTop: 10, border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden", background: "var(--surface)" }}>
-              <img
-                src={preview}
-                alt="Vista previa"
-                style={{
-                  width: "100%",
-                  maxHeight: 360,
-                  objectFit: "contain",
-                  display: "block",
-                  margin: "0 auto",
-                  background: "var(--surface)",
-                }}
-              />
+          {fileResults.length > 0 && (
+            <div style={{ marginTop: 8, border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}>
+              {fileResults.map((fr, i) => (
+                <div
+                  key={i}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "8px 12px",
+                    borderBottom: i < fileResults.length - 1 ? "1px solid var(--border)" : "none",
+                    background: fr.status === "error" ? "#fdecea" : "var(--surface)",
+                  }}
+                >
+                  <span style={{ flex: 1, fontSize: "0.82rem" }}>{fr.file.name}</span>
+                  <span
+                    style={{
+                      fontSize: "0.75rem",
+                      padding: "2px 6px",
+                      borderRadius: 3,
+                      background:
+                        fr.status === "done"
+                          ? "#e8f5e9"
+                          : fr.status === "error"
+                          ? "#fdecea"
+                          : "var(--border)",
+                      color:
+                        fr.status === "done"
+                          ? "#2e7d32"
+                          : fr.status === "error"
+                          ? "#c0392b"
+                          : "var(--ink-muted)",
+                    }}
+                  >
+                    {fr.status === "done" ? "Listo" : fr.status === "error" ? "Error" : "Pendiente"}
+                  </span>
+                  {fr.error && (
+                    <span style={{ fontSize: "0.75rem", color: "#c0392b", marginLeft: 8 }}>{fr.error}</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveFile(i)}
+                    style={{ background: "none", border: "none", color: "var(--ink-muted)", cursor: "pointer", fontSize: "0.8rem" }}
+                    title="Quitar archivo"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -250,41 +365,41 @@ export function Upload() {
         <div className="form-actions">
           <button
             type="submit"
-            disabled={status === "uploading" || !file || isUploadDone}
+            disabled={status === "uploading" || !files.length || isUploadDone}
           >
             {status === "uploading"
               ? "Subiendo…"
               : isUploadDone
-              ? "Ya subida"
-              : "Subir página"}
+              ? "Ya subido"
+              : `Subir ${isFast ? "imágenes" : "imagen"}`}
           </button>
           <button
             type="button"
             className="btn btn-outline"
             onClick={() => {
-              setFile(null);
-              setPreview(null);
+              setFiles([]);
+              setFileResults([]);
               setUploadError(null);
               setProgress(0);
             }}
-            disabled={status === "uploading" || !file}
+            disabled={status === "uploading" || !files.length}
           >
-            Cambiar archivo
+            Limpiar selección
           </button>
         </div>
-      </form>
 
-      {status === "done" && (
-        <div className="form-actions">
-          <button
-            type="button"
-            className="btn btn-vermilion"
-            onClick={() => navigate(`/projects/${projectId}/analysis`)}
-          >
-            Continuar a Análisis
-          </button>
-        </div>
-      )}
+        {status === "done" && (
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn btn-vermilion"
+              onClick={() => navigate(nextRoute)}
+            >
+              {nextLabel}
+            </button>
+          </div>
+        )}
+      </form>
     </section>
   );
 }

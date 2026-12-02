@@ -67,6 +67,7 @@ export type ProjectDetail = {
   id: string;
   nombre: string;
   descripcion: string | null;
+  processing_mode: string;
   tipo: string | null;
   portada: string | null;
   current_stage: string;
@@ -80,6 +81,22 @@ export type ProjectDetail = {
     estado: string;
     analysis_id: string | null;
     analysis_estado: string | null;
+  }>;
+  images: Array<{
+    id: string;
+    project_id: string;
+    nombre_archivo_original: string;
+    hash_sha256: string;
+    ruta_archivo: string;
+    mime_type: string | null;
+    ancho: number | null;
+    alto: number | null;
+    tamano_bytes: number | null;
+    orden: number;
+    estado: string;
+    resultado_ruta: string | null;
+    error_info: string | null;
+    created_at: string | null;
   }>;
 };
 

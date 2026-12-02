@@ -8,6 +8,7 @@ type ProjectCard = {
   id: string;
   nombre: string;
   descripcion: string | null;
+  processing_mode: string;
   created_at: string | null;
   updated_at: string | null;
   tipo: string | null;
@@ -16,6 +17,13 @@ type ProjectCard = {
   status: string;
   progreso: number;
 };
+
+const MODE_DESCRIPTIONS: Record<string, string> = {
+  complex: "Análisis paso a paso (paneles, máscaras, aprobación) y luego colorización. Mayor control de calidad, más lento.",
+  fast: "Salta todos los pasos de análisis y aplica solo el modelo de colorización. Más rápido, sin refinamiento paso a paso. El modo no se puede cambiar después de crear el proyecto.",
+};
+
+const modeLabel = (m: string) => (m === "fast" ? "Rápido" : "Completo");
 
 const STAGE_ORDER: string[] = ["upload", "analysis", "character", "mask", "approve", "colorize", "export"];
 
@@ -55,6 +63,7 @@ export default function Projects() {
   const [projects, setProjects] = useState<ProjectCard[]>([]);
   const [nombre, setNombre] = useState("");
   const [descripcion, setDescripcion] = useState("");
+  const [processingMode, setProcessingMode] = useState<"fast" | "complex">("complex");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -90,7 +99,11 @@ export default function Projects() {
     setError(null);
     setCreating(true);
     try {
-      const created = await api.createProject(nombre.trim(), descripcion.trim() || undefined);
+      const created = await api.createProject(
+        nombre.trim(),
+        descripcion.trim() || undefined,
+        processingMode,
+      );
       setProjects([created as unknown as ProjectCard, ...projects]);
       setNombre("");
       setDescripcion("");
@@ -259,23 +272,44 @@ export default function Projects() {
         </select>
       </div>
 
-      <form onSubmit={handleCreate} style={{ marginBottom: 28, display: "flex", gap: 10, flexWrap: "wrap" }}>
-        <input
-          type="text"
-          id="nuevo-proyecto-nombre"
-          placeholder="Nombre del proyecto"
-          value={nombre}
-          onChange={(e) => setNombre(e.target.value)}
-          required
-          style={{ padding: "9px 18px", fontSize: "0.82rem", border: "1px solid var(--border)", background: "var(--surface)", flex: 1, minWidth: 200 }}
-        />
-        <input
-          type="text"
-          placeholder="Descripción (opcional)"
-          value={descripcion}
-          onChange={(e) => setDescripcion(e.target.value)}
-          style={{ padding: "9px 18px", fontSize: "0.82rem", border: "1px solid var(--border)", background: "var(--surface)", flex: 1, minWidth: 200 }}
-        />
+      <form onSubmit={handleCreate} style={{ marginBottom: 28, display: "flex", flexDirection: "column", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <input
+            type="text"
+            id="nuevo-proyecto-nombre"
+            placeholder="Nombre del proyecto"
+            value={nombre}
+            onChange={(e) => setNombre(e.target.value)}
+            required
+            style={{ padding: "9px 18px", fontSize: "0.82rem", border: "1px solid var(--border)", background: "var(--surface)", flex: 1, minWidth: 240 }}
+          />
+          <input
+            type="text"
+            placeholder="Descripción (opcional)"
+            value={descripcion}
+            onChange={(e) => setDescripcion(e.target.value)}
+            style={{ padding: "9px 18px", fontSize: "0.82rem", border: "1px solid var(--border)", background: "var(--surface)", flex: 1, minWidth: 240 }}
+          />
+        </div>
+        <fieldset style={{ border: "1px solid var(--border)", borderRadius: 6, padding: "10px 14px", background: "var(--surface)", display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+          <legend style={{ fontSize: "0.75rem", color: "var(--ink-muted)", padding: "0 6px" }}>Modo de procesamiento</legend>
+          {["complex", "fast"].map((mode) => (
+            <label
+              key={mode}
+              style={{ display: "flex", flexDirection: "column", gap: 4, cursor: "pointer", flex: 1, minWidth: 220 }}
+            >
+              <input
+                type="radio"
+                name="processing-mode"
+                value={mode}
+                checked={processingMode === mode}
+                onChange={(e) => setProcessingMode(e.target.value as "fast" | "complex")}
+              />
+              <strong>{modeLabel(mode)}</strong>
+              <p style={{ fontSize: "0.78rem", color: "var(--ink-muted)", margin: 0 }}>{MODE_DESCRIPTIONS[mode]}</p>
+            </label>
+          ))}
+        </fieldset>
         <button type="submit" className="btn btn-vermilion" disabled={creating}>
           {creating ? "Creando…" : "Crear proyecto"}
         </button>
@@ -308,6 +342,7 @@ export default function Projects() {
               <div style={{ padding: 14 }}>
                 <strong style={{ display: "block", fontSize: "1rem" }}>{p.nombre}</strong>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: "0.72rem", color: "var(--ink-muted)", marginTop: 6 }}>
+                  <span style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.5px", color: p.processing_mode === "fast" ? "#c0392b" : "var(--ink-muted)" }}>{modeLabel(p.processing_mode)}</span>
                   <span className={statusConf[p.status]?.className || "badge"} style={{ fontSize: "0.68rem" }}>{statusConf[p.status]?.text || p.status}</span>
                   <span>{stageLabel(p.current_stage)}</span>
                   <span>{p.progreso}%</span>

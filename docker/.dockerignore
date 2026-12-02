@@ -1,0 +1,17 @@
+node_modules
+.git
+.gitignore
+.env
+.env.example
+.dockerignore
+docker-compose.yml
+Dockerfile.frontend
+docker-compose.yml
+playwright-report
+playwright.config.ts
+vite.config.ts
+tsconfig.json
+package.json
+package-lock.json
+tests
+__tests__

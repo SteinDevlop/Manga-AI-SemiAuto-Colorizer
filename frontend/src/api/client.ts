@@ -5,7 +5,7 @@
  * backend (code/message/details/request_id).
  */
 
-import type { ApiError } from "../types";
+import type { ApiError, ColorizationJob } from "../types";
 import { authToken } from "./auth";
 
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1";
@@ -115,6 +115,7 @@ export const api = {
     id: string;
     nombre: string;
     descripcion: string | null;
+    processing_mode: string;
     created_at: string | null;
     updated_at: string | null;
     tipo: string | null;
@@ -123,11 +124,58 @@ export const api = {
     status: string;
     progreso: number;
   }>>(`${API_BASE}/projects`),
-  createProject: (nombre: string, descripcion?: string) =>
-    request<{ id: string; nombre: string; descripcion: string | null; created_at: string }>(`${API_BASE}/projects`, {
+  createProject: (nombre: string, descripcion?: string, processing_mode?: string) =>
+    request<{ id: string; nombre: string; descripcion: string | null; processing_mode: string; created_at: string }>(`${API_BASE}/projects`, {
       method: "POST",
-      body: JSON.stringify({ nombre, descripcion }),
+      body: JSON.stringify({ nombre, descripcion, processing_mode }),
     }),
+  uploadImages: (projectId: string, files: FileList | File[]) =>
+    (() => {
+      const formData = new FormData();
+      formData.append("project_id", projectId);
+      Array.from(files ?? []).forEach((f) => formData.append("files", f));
+      return request<{
+        project_id: string;
+        stored: Array<{
+          id: string;
+          project_id: string;
+          nombre_archivo_original: string;
+          hash_sha256: string;
+          ruta_archivo: string;
+          mime_type: string | null;
+          ancho: number | null;
+          alto: number | null;
+          tamano_bytes: number | null;
+          orden: number;
+          estado: string;
+          created_at: string | null;
+        }>;
+        errors: Array<{ filename: string; code: string; message: string }>;
+        stored_count: number;
+        error_count: number;
+      }>(`${API_BASE}/projects/${projectId}/images`, {
+        method: "POST",
+        body: formData,
+      });
+    })(),
+  listProjectImages: (projectId: string) =>
+    request<Array<{
+      id: string;
+      project_id: string;
+      nombre_archivo_original: string;
+      hash_sha256: string;
+      ruta_archivo: string;
+      mime_type: string | null;
+      ancho: number | null;
+      alto: number | null;
+      tamano_bytes: number | null;
+      orden: number;
+      estado: string;
+      resultado_ruta: string | null;
+      error_info: string | null;
+      created_at: string | null;
+      updated_at: string | null;
+    }>>(`${API_BASE}/projects/${projectId}/images`),
   deleteProject: (projectId: string) =>
     request<void>(`${API_BASE}/projects/${projectId}`, {
       method: "DELETE",
@@ -137,6 +185,7 @@ export const api = {
       id: string;
       nombre: string;
       descripcion: string | null;
+      processing_mode: string;
       tipo: string | null;
       portada: string | null;
       current_stage: string;
@@ -153,6 +202,23 @@ export const api = {
         analysis_id: string | null;
         analysis_estado: string | null;
         created_at: string | null;
+      }>;
+      images: Array<{
+        id: string;
+        project_id: string;
+        nombre_archivo_original: string;
+        hash_sha256: string;
+        ruta_archivo: string;
+        mime_type: string | null;
+        ancho: number | null;
+        alto: number | null;
+        tamano_bytes: number | null;
+        orden: number;
+        estado: string;
+        resultado_ruta: string | null;
+        error_info: string | null;
+        created_at: string | null;
+        updated_at: string | null;
       }>;
     }>(`${API_BASE}/projects/${projectId}`),
   transitionStage: (projectId: string, action: string, stage: string) =>
@@ -223,14 +289,21 @@ export const api = {
     request<{ analysis_id: string; estado: string }>(`${API_BASE}/analysis/${analysisId}/approve`, {
       method: "POST",
     }),
-  createColorization: (analysisId: string, modelId?: string) =>
-    request<{ job_id: string; analysis_id: string; estado: string; progreso: number; mensaje: string | null; model_id?: string; version_modelo?: string }>(
-      `${API_BASE}/colorizations?analysis_id=${encodeURIComponent(analysisId)}${modelId ? `&model_id=${encodeURIComponent(modelId)}` : ""}`,
+  createColorization: (analysisId: string, modelId?: string, inferSize?: number) =>
+    request<ColorizationJob>(
+      `${API_BASE}/colorizations?analysis_id=${encodeURIComponent(analysisId)}${modelId ? `&model_id=${encodeURIComponent(modelId)}` : ""}${inferSize ? `&infer_size=${encodeURIComponent(inferSize)}` : ""}`,
       { method: "POST" }
     ),
   getColorization: (jobId: string) =>
-    request<{ job_id: string; analysis_id: string; estado: string; progreso: number; mensaje: string | null; ruta_resultado: string | null; version_modelo: string | null }>(`${API_BASE}/colorizations/${jobId}`),
+    request<ColorizationJob>(`${API_BASE}/colorizations/${jobId}`),
   downloadColorization: (jobId: string) => authenticatedBlob(`/colorizations/${jobId}/result`),
+  cancelColorization: (jobId: string) =>
+    request<void>(`${API_BASE}/colorizations/${jobId}/cancel`, { method: "POST" }),
+  relaunchColorization: (jobId: string, newModelId?: string) =>
+    request<{ job_id: string; analysis_id: string; estado: string; progreso: number; mensaje: string | null; ruta_resultado: string | null; version_modelo: string | null }>(
+      `${API_BASE}/colorizations/${jobId}/relaunch${newModelId ? `?new_model_id=${encodeURIComponent(newModelId)}` : ""}`,
+      { method: "POST" }
+    ),
   listModels: (tarea?: string) => request<{ items: any[]; total: number }>(`${API_BASE}/models${tarea ? `?tarea=${encodeURIComponent(tarea)}&activo=true` : "?activo=true"}`),
   getAnalysisCharacters: (analysisId: string) => request<any>(`${API_BASE}/analysis/${analysisId}/characters`),
   groupAnalysisIdentities: (analysisId: string) => request<any>(`${API_BASE}/analysis/${analysisId}/group-identities`, { method: "POST" }),

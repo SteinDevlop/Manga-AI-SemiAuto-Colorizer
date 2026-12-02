@@ -17,6 +17,8 @@ export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [canceling, setCanceling] = useState(false);
+  const [relaunching, setRelaunching] = useState(false);
   const [models, setModels] = useState<any[]>([]);
   const [selectedModelId, setSelectedModelId] = useState("");
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
@@ -114,6 +116,40 @@ export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
     }
   };
 
+  const handleCancel = async (jobId: string) => {
+    setCanceling(true);
+    try {
+      await api.cancelColorization(jobId);
+      const analysisId = project?.pages?.[0]?.analysis_id ?? "";
+      if (analysisId) {
+        const jobs = await api.listColorizations();
+        const j = jobs.find((x: any) => x.analysis_id === analysisId);
+        if (j) setJob(j);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al cancelar.");
+    } finally {
+      setCanceling(false);
+    }
+  };
+
+  const handleRelaunch = async (jobId: string, newModelId?: string) => {
+    setRelaunching(true);
+    try {
+      await api.relaunchColorization(jobId, newModelId);
+      const analysisId = project?.pages?.[0]?.analysis_id ?? "";
+      if (analysisId) {
+        const jobs = await api.listColorizations();
+        const j = jobs.find((x: any) => x.analysis_id === analysisId);
+        if (j) setJob(j);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al relanzar.");
+    } finally {
+      setRelaunching(false);
+    }
+  };
+
   // Cargar imagen de resultado cuando el job se completa (render en la web, no solo descarga)
   useEffect(() => {
     if (!job || job.estado !== "completed" || resultImageUrl) return;
@@ -205,6 +241,17 @@ export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
           >
             Volver a Aprobación
           </button>
+          {job && !isTerminal && (
+            <button
+              type="button"
+              className="btn btn-outline"
+              title="Cancelar colorización"
+              onClick={() => handleCancel(job.job_id)}
+              disabled={canceling}
+            >
+              <span className="btn-text">Cancelar</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn-vermilion"
@@ -253,6 +300,40 @@ export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
               disabled={!resultImageUrl}
             >
               Descargar resultado
+            </button>
+          </div>
+        </div>
+      )}
+
+      {job && job.estado !== "completed" && job.estado !== "cancelled" && (
+        <div style={{ marginTop: 16, padding: 16, border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+            <span style={{ color: "#c0392b", fontWeight: 600 }}>⚠ Trabajo no completado</span>
+            {job.mensaje && <span style={{ fontSize: "0.85rem", color: "var(--ink-muted)" }}>{job.mensaje}</span>}
+          </div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn-vermilion"
+              title="Reintentar con modelo actual"
+              onClick={() => handleRelaunch(job.job_id)}
+              disabled={relaunching === job.job_id}
+            >
+              {relaunching === job.job_id ? "Reintentando…" : "Reintentar colorización"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              title="Reintentar con modelo diferente"
+              onClick={() => {
+                const modelId = window.prompt("Ingresa el ID del modelo para reintentar:", "");
+                if (modelId) {
+                  handleRelaunch(job.job_id, modelId);
+                }
+              }}
+              disabled={relaunching === job.job_id}
+            >
+              Reintentar con otro modelo…
             </button>
           </div>
         </div>
