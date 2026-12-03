@@ -27,6 +27,7 @@ export type ProjectImage = {
   orden: number;
   estado: string;
   tiene_resultado: boolean;
+  resultado_ruta: string | null;
   error_info: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -249,6 +250,8 @@ export const api = {
   },
   retryProjectImage: (projectId: string, imageId: string) =>
     request<ProjectImage>(`${API_BASE}/projects/${projectId}/images/${imageId}/retry`, { method: "POST" }),
+  reprocessProjectImage: (projectId: string, imageId: string) =>
+    request<ProjectImage>(`${API_BASE}/projects/${projectId}/images/${imageId}/reprocess`, { method: "POST" }),
   projectImageBlob: (projectId: string, imageId: string, kind: "original" | "result") =>
     authenticatedBlob(`/projects/${projectId}/images/${imageId}/${kind}`),
   exportProjectBlob: (projectId: string) => authenticatedBlob(`/projects/${projectId}/export`),

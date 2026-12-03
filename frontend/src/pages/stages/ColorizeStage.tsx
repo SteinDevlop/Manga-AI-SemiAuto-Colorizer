@@ -8,6 +8,12 @@ import { useParams, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import type { ProjectDetail } from "../../components/ProjectLayout";
 
+const INFER_SIZES = [
+  { value: 512, label: "512 px", ramMb: 500, desc: "Rápido, menos detalle" },
+  { value: 768, label: "768 px", ramMb: 700, desc: "Equilibrio calidad/velocidad" },
+  { value: 1024, label: "1024 px", ramMb: 950, desc: "Máximo detalle, más lento" },
+];
+
 export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
   const { id: projectIdParam } = useParams<{ id: string }>();
   const projectId = projectIdParam ?? "";
@@ -21,6 +27,7 @@ export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
   const [relaunching, setRelaunching] = useState(false);
   const [models, setModels] = useState<any[]>([]);
   const [selectedModelId, setSelectedModelId] = useState("");
+  const [inferSize, setInferSize] = useState<number>(768);
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastProjectIdRef = useRef<string | null>(null);
@@ -107,7 +114,7 @@ export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
     setError(null);
     setResultImageUrl(null);
     try {
-      const created = await api.createColorization(analysisId, selectedModelId);
+      const created = await api.createColorization(analysisId, selectedModelId, inferSize);
       setJob(created);
       startPolling(created.job_id);
     } catch (err) {
@@ -225,6 +232,17 @@ export function ColorizeStage({ onComplete }: { onComplete?: () => void }) {
         {models.length > 0 ? <select id="colorization-model" value={selectedModelId} onChange={e => setSelectedModelId(e.target.value)} style={{ width: "100%", maxWidth: 480, padding: 10 }}>
           {models.map(model => <option key={model.id} value={model.id}>{model.nombre} · {model.version}{model.is_default ? " · predeterminado" : ""}</option>)}
         </select> : <p role="alert" style={{ color: "#b45309", margin: 0 }}>No hay modelos activos compatibles para colorización. El motor requiere un modelo local (.pt o .onnx). <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate("/models")}>Abrir Model Registry</button></p>}
+      </div>
+
+      <div className="panel-box" style={{ marginBottom: 16 }}>
+        <label htmlFor="colorization-infer-size" style={{ display: "block", marginBottom: 8 }}>Tamaño de inferencia (calidad del resultado)</label>
+        <select id="colorization-infer-size" value={inferSize} onChange={e => setInferSize(Number(e.target.value))} style={{ width: "100%", maxWidth: 320, padding: 10 }}>
+          {INFER_SIZES.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label} — est. RAM {o.ramMb} MB · {o.desc}
+            </option>
+          ))}
+        </select>
       </div>
 
       {job?.mensaje && (

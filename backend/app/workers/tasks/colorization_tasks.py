@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import os
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -685,6 +686,40 @@ def _release_memory() -> None:
         pass
 
 
+def _describe_error(exc: BaseException) -> str:
+    """Devuelve la causa completa y accionable de un fallo.
+
+    ``AppError.__str__`` devuelve únicamente ``message``; la causa real de un
+    ``InternalError`` vive en ``details["error"]``. Persistir solo el mensaje
+    deja al usuario con un "Colorization failed" sin nada que diagnosticar.
+    """
+    message = str(exc) or exc.__class__.__name__
+    details = getattr(exc, "details", None)
+    if isinstance(details, dict):
+        cause = details.get("error")
+        if cause and str(cause) not in message:
+            return f"{message}: {cause}"
+    return message
+
+
+def _ensure_model_file_exists(model_path: str) -> None:
+    """Falla con un mensaje accionable si el binario del modelo no está.
+
+    El worker solo puede inferir si ve el mismo volumen de modelos que la API.
+    Cuando la ruta del Model Registry apunta a un archivo que el worker no
+    monta, el fallo nativo es un ``FileNotFoundError`` críptico.
+    """
+    if os.path.isfile(model_path):
+        return
+    raise InternalError(
+        message=(
+            f"El archivo del modelo no está disponible en el worker: {model_path}. "
+            "Comprueba que la API y el worker comparten el volumen de modelos."
+        ),
+        details={"model_path": model_path},
+    )
+
+
 def _resolve_colorization_model(model_id: str) -> dict[str, Any]:
     """Resolve an active colorization manifest from the Model Registry."""
     from app.modules.model_registry.repositories import ModelManifestRepository
@@ -750,6 +785,11 @@ def _run_single_colorization(
     )
 
     selected_model = _resolve_colorization_model(model_id)
+    try:
+        _ensure_model_file_exists(selected_model["path"])
+    except InternalError as exc:
+        _run_async(_update_image(image_id, estado=IMAGE_STATUS_FAILED, error_info=str(exc)))
+        raise
 
     modelo_formato = selected_model.get("formato", "pt")
     if modelo_formato == "onnx":
@@ -783,6 +823,12 @@ def _run_single_colorization(
             details={"image_id": image_id, "error": str(exc)},
         ) from exc
     except Exception as exc:
+        logger.exception(
+            "Colorization failed for image %s (model=%s): %s",
+            image_id,
+            selected_model.get("path"),
+            exc,
+        )
         _run_async(
             _update_image(
                 image_id, estado=IMAGE_STATUS_FAILED, error_info=f"Colorization failed: {exc}"
@@ -1015,7 +1061,13 @@ def process_fast_project(
             )
         except Exception as exc:
             # Mark this image as failed and continue with the next.
-            error_msg = str(exc)
+            error_msg = _describe_error(exc)
+            logger.exception(
+                "Image %s failed during fast colorization (model=%s): %s",
+                image_id,
+                model_id,
+                error_msg,
+            )
             try:
                 _run_async(
                     _update_image(

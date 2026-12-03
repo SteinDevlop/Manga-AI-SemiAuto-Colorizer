@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import cv2
+import math
 import numpy as np
 
 try:
@@ -43,6 +44,35 @@ def _resolve_providers(ort_device: str = "cpu") -> list[str]:
         except Exception:  # pragma: no cover - depende del entorno
             pass
     return ["CPUExecutionProvider"]
+
+
+def mc2_resize(
+    img: np.ndarray, size: int = 576
+) -> tuple[np.ndarray, tuple[int, int]]:
+    """Redimensionar preservando relacion de aspecto (mc2_resize del notebook).
+
+    Escala el lado mas corto a ``size`` y el otro proporcionalmente,
+    manteniendo la proporcion original de la imagen. Devuelve la imagen
+    redimensionada y la tupla (ancho, alto) resultante.
+
+    Args:
+        img: Imagen en escala de grises (H, W) o color (H, W, C).
+        size: Resolucion objetivo para el lado mas corto.
+
+    Returns:
+        (imagen_redimensionada, (ancho, alto))
+    """
+    h, w = img.shape[:2]
+    if h < w:
+        nh = int(size * 1.5)
+        nw = int(math.ceil(w / (h / nh)))
+    else:
+        nw = size
+        nh = int(math.ceil(h / (w / nw)))
+    return (
+        cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA),
+        (nw, nh),
+    )
 
 
 class OnnxColorizationEngine(ColorizationEngine):
@@ -224,41 +254,96 @@ class OnnxColorizationEngine(ColorizationEngine):
 
         orig_W, orig_H = img_original.shape[1], img_original.shape[0]
 
-        # Siempre redimensionar la entrada a infer_size para la inferencia
-        L_bw = cv2.resize(
-            img_original, (self._infer_size, self._infer_size),
-            interpolation=cv2.INTER_AREA,
-        )
-        H_in, W_in = L_bw.shape
+        # Letterbox: redimensionar preservando relacion de aspecto dentro de un
+        # cuadrado infer_size x infer_size, rellenando bordes con blanco (255).
+        # Evita la distorsión de forzar un cuadrado directo y el modelo recibe
+        # una entrada cuadrada compatible con sus skip connections.
+        h, w = img_original.shape[:2]
+        scale = self._infer_size / max(h, w)
+        new_w = max(32, int(w * scale))
+        new_h = max(32, int(h * scale))
+        # Asegurar múltiplos de 32 para compatibilidad con skip connections del modelo
+        new_w = ((new_w + 31) // 32) * 32
+        new_h = ((new_h + 31) // 32) * 32
+        new_w = min(new_w, self._infer_size)
+        new_h = min(new_h, self._infer_size)
 
-        # Normalizar a [-1, 1]
-        L_norm = (L_bw.astype(np.float32) / 127.5) - 1.0
+        L_bw = cv2.resize(
+            img_original, (new_w, new_h), interpolation=cv2.INTER_AREA,
+        )
+        pad_h = self._infer_size - new_h
+        pad_w = self._infer_size - new_w
+        if pad_h or pad_w:
+            L_bw = cv2.copyMakeBorder(
+                L_bw, 0, pad_h, 0, pad_w, cv2.BORDER_CONSTANT, value=255,
+            )
+        H_in, W_in = self._infer_size, self._infer_size
+        _content_h, _content_w = new_h, new_w  # región de contenido dentro del cuadrado
 
         # Extraer features SAM (o usar zeros si no hay sesión SAM)
+        # Nota: el boceto se normaliza más abajo según la convención de entrada detectada.
+        L_norm = (L_bw.astype(np.float32) / 127.5) - 1.0
         sam_level0, sam_level1, wd14_embedding = self._extract_sam_features(L_norm)
 
-        # Ejecutar inferencia con el generador ONNX
-        # Solo pasar las entradas que el modelo espera (permite modelos con
-        # o sin SAM/WD14)
-        ort_inputs: dict[str, Any] = {
-            "L_bw": L_norm[np.newaxis, np.newaxis, :, :],  # (1, 1, H, W)
-        }
+        # Ejecutar inferencia con el generador ONNX (convención idéntica al
+        # notebook de fine-tuning: prep_in / post_out de la celda 5).
+        ort_inputs: dict[str, Any] = {}
+        main_input_name = self._input_names[0] if self._input_names else "L_bw"
+
+        if main_input_name == "L_bw":
+            ort_inputs["L_bw"] = L_norm[np.newaxis, np.newaxis, :, :]  # (1, 1, H, W)
+        elif main_input_name == "sketch_and_hints":
+            # Convención mc2 del notebook (celda 5, prep_in):
+            #   canal 0: boceto en [0,1]  (cv2.IMREAD_GRAYSCALE / 255)
+            #   canales 1-3: pistas de color en [-1,1] * máscara
+            #   canal 4: máscara de pistas 0/1
+            # En inferencia del backend no hay pistas de usuario, así que hints
+            # y máscara van en cero (equivalente a make_hints sin parches de color).
+            sketch_01 = (L_bw.astype(np.float32) / 255.0)  # (H, W) en [0,1]
+
+            hints_rgb_01 = np.zeros((3, H_in, W_in), np.float32)   # pistas [0,1]
+            hints_mask = np.zeros((1, H_in, W_in), np.float32)     # máscara 0/1
+
+            # prep_in modo 'mc2': pistas -> (rgb*2-1) * máscara
+            pistas_mc2 = (hints_rgb_01 * 2.0 - 1.0) * hints_mask   # (3,H,W) -> ceros
+
+            sketch_and_hints = np.stack(
+                [sketch_01, pistas_mc2[0], pistas_mc2[1], pistas_mc2[2], hints_mask[0]],
+                axis=0,
+            )[np.newaxis].astype(np.float32)  # (1, 5, H, W)
+            ort_inputs[main_input_name] = sketch_and_hints
+        else:
+            # Fallback para cualquier otra entrada multicanal desconocida.
+            ort_inputs[main_input_name] = np.stack([L_norm] * 5, axis=0)[np.newaxis].astype(np.float32)  # (1, 5, H, W)
+
         for name in self._input_names:
+            if name == main_input_name:
+                continue  # ya agregado arriba
             if name == "sam_level0":
                 ort_inputs[name] = sam_level0
             elif name == "sam_level1":
                 ort_inputs[name] = sam_level1
             elif name == "wd14_embedding":
                 ort_inputs[name] = wd14_embedding
-            # L_bw ya está agregado arriba
 
         rgb_pred = self._session.run(None, ort_inputs)[0]  # (1, 3, H, W)
 
-        # Convertir a (H, W, 3) uint8
+        # Convertir a (H, W, 3)
         rgb_pred = rgb_pred[0].transpose(1, 2, 0)  # (H, W, 3)
-        rgb_output = np.clip((rgb_pred + 1.0) * 127.5, 0, 255).astype(np.uint8)
 
-        # Siempre redimensionar de vuelta a la resolución original
+        # post_out del notebook (celda 5):
+        #   si out_range == 'pm1' (tanh): (p + 1) / 2
+        #   si out_range == '01' (sigmoid): p tal cual
+        # Detectamos el rango inspeccionando los valores de salida crudos.
+        if float(rgb_pred.min()) < -0.1 or float(rgb_pred.max()) > 1.1:
+            rgb_01 = (rgb_pred + 1.0) / 2.0  # tanh [-1,1] -> [0,1]
+        else:
+            rgb_01 = np.clip(rgb_pred, 0.0, 1.0)  # ya esta en [0,1]
+        rgb_output = np.clip(rgb_01 * 255, 0, 255).astype(np.uint8)
+
+        # Recortar la región de contenido (sin padding) y volver a resolución original
+        if _content_h < H_in or _content_w < W_in:
+            rgb_output = rgb_output[:_content_h, :_content_w, :]
         rgb_output = cv2.resize(
             rgb_output, (orig_W, orig_H), interpolation=cv2.INTER_LANCZOS4
         )

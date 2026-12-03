@@ -103,7 +103,51 @@ jobs:
             backend-dependency-check-report.json
             frontend-dependency-check-report.json
 
-  # 6. Imágenes Docker: Trivy (opcional, solo en push)
+  # 6. E2E: conexiones a la API del backend (levantar stack y jugar contra la API real)
+  e2e-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install frontend dependencies
+        run: cd frontend && npm ci
+      - name: Prepare docker env with admin credentials
+        run: |
+          cp docker/.env.example docker/.env
+          echo 'FIRST_ADMIN_EMAIL=admin@manga.local' >> docker/.env
+          echo 'FIRST_ADMIN_PASSWORD=Admin12345678' >> docker/.env
+      - name: Start API stack (api, postgres, redis)
+        run: docker compose -f docker/docker-compose.yml up -d --build api postgres redis
+      - name: Wait for API health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8000/health >/dev/null 2>&1; then
+              echo "API is healthy"
+              exit 0
+            fi
+            echo "waiting for API... ($i/60)"
+            sleep 2
+          done
+          echo "API did not become healthy"
+          docker compose -f docker/docker-compose.yml logs api
+          exit 1
+      - name: Run E2E API connection tests
+        run: cd frontend && npm run test:e2e -- e2e-api-conexiones.spec.ts
+      - name: Teardown
+        if: always()
+        run: docker compose -f docker/docker-compose.yml down
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-api-artifacts
+          path: frontend/test-results/
+          retention-days: 7
+
+  # 7. Imágenes Docker: Trivy (opcional, solo en push)
   trivy:
     runs-on: ubuntu-latest
     if: github.event_name == 'push'

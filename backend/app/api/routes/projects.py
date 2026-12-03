@@ -67,6 +67,7 @@ _PROJECT_ID_PATH = PathParam(...)
 _IMAGE_ID_PATH = PathParam(...)
 _FILES_FORM = File(...)
 _MODEL_ID_QUERY = Query(None, description="ID del modelo del Model Registry para la colorización.")
+_ALLOWED_INFER_SIZES = (512, 768, 1024)
 
 
 def _progress_percentage(
@@ -660,6 +661,45 @@ async def retry_image(
         )
     updated = await ImageRepository(session).update(
         image.id, estado=IMAGE_STATUS_PENDING, error_info=None
+    )
+    return _public_image(updated) if updated else {}
+
+
+@router.post(
+    "/{project_id}/images/{image_id}/reprocess",
+    response_model=dict[str, Any],
+)
+async def reprocess_image(
+    project_id: UUID = _PROJECT_ID_PATH,
+    image_id: UUID = _IMAGE_ID_PATH,
+    infer_size: int | None = Query(
+        None,
+        description="Nuevo tamaño de inferencia (512, 768 o 1024). Se usa al relanzar la cola.",
+    ),
+    session: AsyncSession = get_session_dep,
+) -> dict[str, Any]:
+    """Devuelve una imagen a ``pending`` para reprocesarla con un nuevo ``infer_size``.
+
+    Acepta cualquier estado (``done``, ``failed``, etc.), no solo fallidas.
+    Limpia ``resultado_ruta`` y ``error_info`` para que el worker regenere el resultado.
+    """
+    image = await _get_project_image(session, project_id, image_id)
+
+    if infer_size is not None and infer_size not in _ALLOWED_INFER_SIZES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "invalid_infer_size",
+                "message": f"infer_size debe ser uno de {_ALLOWED_INFER_SIZES}.",
+                "details": {"allowed": list(_ALLOWED_INFER_SIZES)},
+            },
+        )
+
+    updated = await ImageRepository(session).update(
+        image.id,
+        estado=IMAGE_STATUS_PENDING,
+        error_info=None,
+        resultado_ruta=None,
     )
     return _public_image(updated) if updated else {}
 

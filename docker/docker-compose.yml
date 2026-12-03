@@ -119,7 +119,7 @@ services:
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND}
       CELERY_QUEUES: ${WORKER_CPU_QUEUES}
       STORAGE_ROOT: /app/data
-      SUMI_COLORIZATION_CHECKPOINT: /app/data/models/v6_generator_light.onnx
+      SUMI_COLORIZATION_CHECKPOINT: /app/seed-models/v6_generator_light.onnx
       SUMI_COLORIZATION_RESULTS_DIR: /app/artifacts/results
     depends_on:
       redis:
@@ -148,9 +148,15 @@ services:
           memory: ${WORKER_CPU_MEM_RESERVATION:-4g}
     volumes:
       - ../ml:/app/ml
-      - ../backend/data/models:/app/data/models
+      # El volumen de datos debe ser el MISMO que escribe la API
+      # (./data:/app/data). La API guarda los modelos subidos en
+      # /app/data/models/<uuid>.onnx; si el worker monta otro directorio en
+      # esa ruta, los oculta y la inferencia falla con FileNotFoundError.
       - ./data:/app/data
       - ./artifacts/checkpoints:/app/artifacts/checkpoints
+      # Modelos incluidos en el repo, en una ruta que NO sombree el volumen
+      # compartido de modelos.
+      - ../backend/data/models:/app/seed-models:ro
     healthcheck:
       test: ["CMD", "celery", "-A", "app.workers.celery_app", "inspect", "ping"]
       interval: 15s

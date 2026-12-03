@@ -6,10 +6,16 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, type ProjectImage } from "../../api/client";
+import { api, API_BASE, type ProjectImage } from "../../api/client";
 
 const ACTIVE_STATES = new Set(["queued", "processing"]);
 const POLL_MS = 3000;
+
+const INFER_SIZES = [
+  { value: 512, label: "512 px", ramMb: 500, desc: "Rápido, menos detalle" },
+  { value: 768, label: "768 px", ramMb: 700, desc: "Equilibrio calidad/velocidad" },
+  { value: 1024, label: "1024 px", ramMb: 950, desc: "Máximo detalle, más lento" },
+];
 
 const STATE_LABEL: Record<string, string> = {
   pending: "En espera",
@@ -150,6 +156,7 @@ export function FastColorizeStage({ onComplete }: { onComplete?: () => void }) {
   const { images, loading, error, refresh } = useProjectImages(projectId);
   const [models, setModels] = useState<any[]>([]);
   const [modelId, setModelId] = useState("");
+  const [inferSize, setInferSize] = useState<number>(768);
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -182,7 +189,7 @@ export function FastColorizeStage({ onComplete }: { onComplete?: () => void }) {
     setStarting(true);
     setActionError(null);
     try {
-      await api.processProject(projectId, modelId);
+      await api.processProject(projectId, modelId, inferSize);
       await refresh();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "No se pudo iniciar la cola.");
@@ -208,6 +215,32 @@ export function FastColorizeStage({ onComplete }: { onComplete?: () => void }) {
       await refresh();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "No se pudo reintentar.");
+    }
+  };
+
+  const reprocessImage = async (image: ProjectImage) => {
+    setActionError(null);
+    try {
+      await api.reprocessProjectImage(projectId, image.id);
+      if (modelId) {
+        await api.processProject(projectId, modelId, inferSize);
+      }
+      await refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "No se pudo reprocesar.");
+    }
+  };
+
+  const reprocessAll = async () => {
+    setActionError(null);
+    try {
+      await Promise.all(images.map((i) => api.reprocessProjectImage(projectId, i.id)));
+      if (modelId) {
+        await api.processProject(projectId, modelId, inferSize);
+      }
+      await refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "No se pudo reprocesar todo.");
     }
   };
 
@@ -243,6 +276,23 @@ export function FastColorizeStage({ onComplete }: { onComplete?: () => void }) {
               <p style={{ color: "var(--ink-muted)" }}>No hay modelos de colorización activos.</p>
             )}
 
+            <label htmlFor="fast-infer-size" style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>
+              Tamaño de inferencia (calidad del resultado)
+            </label>
+            <select
+              id="fast-infer-size"
+              value={inferSize}
+              onChange={(e) => setInferSize(Number(e.target.value))}
+              disabled={active}
+              style={{ width: "100%", maxWidth: 320, padding: 10 }}
+            >
+              {INFER_SIZES.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label} — est. RAM {o.ramMb} MB · {o.desc}
+                </option>
+              ))}
+            </select>
+
             <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", marginTop: 14 }}>
               <button
                 type="button"
@@ -255,6 +305,11 @@ export function FastColorizeStage({ onComplete }: { onComplete?: () => void }) {
               {failed > 0 && !active && (
                 <button type="button" className="btn btn-outline" onClick={retryAll}>
                   Reintentar {failed} fallida{failed === 1 ? "" : "s"}
+                </button>
+              )}
+              {done > 0 && !active && !starting && (
+                <button type="button" className="btn btn-outline" onClick={reprocessAll}>
+                  Reprocesar todo con {inferSize} px
                 </button>
               )}
               {finished && done > 0 && (
@@ -316,14 +371,14 @@ export function FastColorizeStage({ onComplete }: { onComplete?: () => void }) {
                 {STATE_LABEL[image.estado] ?? image.estado}
               </span>
             </div>
-            {image.estado === "failed" && (
+            {image.estado === "failed" || image.estado === "done" && !active && (
               <>
                 {image.error_info && (
                   <span style={{ fontSize: "0.7rem", color: "#c0392b" }}>{image.error_info}</span>
                 )}
                 {!active && (
-                  <button type="button" className="btn btn-outline" onClick={() => retry(image)}>
-                    Reintentar
+                  <button type="button" className="btn btn-outline" onClick={() => reprocessImage(image)}>
+                    Reprocesar con {inferSize} px
                   </button>
                 )}
               </>
@@ -341,7 +396,12 @@ export function FastExportStage() {
   const { images, loading, error } = useProjectImages(projectId);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const results = images.filter((i) => i.tiene_resultado);
+  // `tiene_resultado` viene del backend (_public_image en projects.py:91).
+  // Fallback defensivo: si el backend no lo serializa, derivarlo de estado/ruta.
+  const results = images.filter(
+    (i) =>
+      i.tiene_resultado === true || i.estado === "done" || i.resultado_ruta != null,
+  );
 
   const download = async () => {
     setDownloading(true);
@@ -364,6 +424,24 @@ export function FastExportStage() {
   };
 
   if (loading) return <p style={{ color: "var(--ink-muted)" }}>Cargando resultados…</p>;
+
+  // Si falló la carga (p. ej. sesión expirada / 401), mostrarlo claramente
+  // en lugar de dejar la pantalla vacía.
+  if (error && images.length === 0) {
+    return (
+      <section aria-label="Exportar resultados" style={{ display: "grid", gap: 16 }}>
+        <div style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 16, background: "var(--surface)" }}>
+          <h2 style={{ marginTop: 0 }}>Exportar</h2>
+          <p role="alert" style={{ color: "#c0392b" }}>
+            No se pudo cargar las imágenes: {error}
+          </p>
+          <p style={{ color: "var(--ink-muted)", fontSize: "0.85rem", marginTop: 8 }}>
+            Asegurate de estar logueado y que la API esté disponible en {API_BASE}.
+          </p>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section aria-label="Exportar resultados" style={{ display: "grid", gap: 16 }}>
