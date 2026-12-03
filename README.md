@@ -54,7 +54,7 @@ Todo el procesamiento pesado corre en workers independientes (CPU y GPU); la API
 | Que los resultados no se pierdan al reiniciar | PostgreSQL para metadatos y estados; sistema de archivos para artefactos |
 
 > [!NOTE]
-> **Estado del proyecto.** Backend (FastAPI + SQLAlchemy + Alembic + Celery), frontend (React + TypeScript + Vite), autenticación JWT, Model Registry, workers, pruebas y Docker Compose están implementados. El motor de colorización disponible es U-Net local y requiere un checkpoint `.pt` compatible registrado. Los adaptadores mock permiten probar detección/análisis; los formatos ONNX y API aún no están conectados al worker U-Net.
+> **Estado del proyecto.** Backend (FastAPI + SQLAlchemy + Alembic + Celery), frontend (React + TypeScript + Vite), autenticación JWT, Model Registry, workers, pruebas y Docker Compose están implementados. El motor de colorización disponible soporta checkpoints `.pt` (U-Net local) y modelos `.onnx` (ONNX Runtime). Los modelos ONNX se cargan mediante `OnnxColorizationEngine` y pueden registrarse desde la API. Los adaptadores mock permiten probar detección/análisis.
 
 ### A quién está dirigido
 
@@ -169,6 +169,31 @@ Copia `docker/.env.example` a `docker/.env`. Ninguna variable es obligatoria en 
 
 Nunca subas `.env` al repositorio ni pongas secretos reales en `.env.example`.
 
+### Modelo ONNX para colorización
+
+El backend soporta modelos `.onnx` además de `.pt`. Para usar el modelo ONNX de **sharky172/manga-light-colorizer** (`v6_generator.onnx`):
+
+```sh
+# 1. Descargar el modelo ONNX
+mkdir -p backend/data/models
+curl -L -o backend/data/models/v6_generator.onnx \
+  https://github.com/sharky172/manga-light-colorizer/releases/download/v1/v6_generator.onnx
+
+# 2. Opcional: configurar como checkpoint por defecto en docker/.env
+# SUMI_COLORIZATION_CHECKPOINT=./data/models/v6_generator.onnx
+
+# 3. Registrarlo desde la API (después de iniciar sesión)
+curl -X POST http://localhost:8000/api/v1/models \
+  -H "Authorization: Bearer <token>" \
+  -F "source_type=local_file" \
+  -F "nombre=v6_generator" \
+  -F "familia=colorizacion" \
+  -F "formato=onnx" \
+  -F "file=@backend/data/models/v6_generator.onnx"
+```
+
+El modelo se cargará mediante `OnnxColorizationEngine` y podrá usarse en trabajos de colorización pasando su `model_id` al endpoint de proceso.
+
 ### Autenticación y primer acceso
 
 La interfaz redirige a `/login` y protege las rutas de trabajo. No existe registro público. Crea el primer administrador con el comando anterior o configura `FIRST_ADMIN_EMAIL` y `FIRST_ADMIN_PASSWORD` antes del primer arranque. El token se conserva en `sessionStorage` durante la sesión del navegador y se envía como `Authorization: Bearer ...`; las descargas y vistas de resultados también se solicitan con ese encabezado.
@@ -204,7 +229,7 @@ Ejecuta los comandos desde la raíz del repositorio. La ruta explícita al archi
  docker compose --env-file docker/.env -f docker/docker-compose.yml down -v
 ```
 
-Los datos persistentes se guardan en el volumen `postgres_data` y en los directorios `docker/data/` y `docker/artifacts/`. El checkpoint de colorización debe estar registrado en Model Registry y ser un `.pt` compatible con el U-Net actual. Los modelos ONNX y API pueden registrarse y probarse, pero el worker U-Net de esta versión todavía no ejecuta esos formatos; la interfaz no los ofrece como modelos compatibles del pipeline.
+Los datos persistentes se guardan en el volumen `postgres_data` y en los directorios `docker/data/` y `docker/artifacts/`. El checkpoint de colorización debe estar registrado en Model Registry. El backend soporta modelos `.pt` (U-Net local) y modelos `.onnx` (ONNX Runtime). Para usar un modelo ONNX como `v6_generator.onnx` de sharky172/manga-light-colorizer, descárgalo en `backend/data/models/` y regístralo desde la API, o configura `SUMI_COLORIZATION_CHECKPOINT` en `docker/.env`.
 
 <p align="right">(<a href="#readme-top">volver arriba</a>)</p>
 
