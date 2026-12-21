@@ -4,18 +4,18 @@ version = "0.1.0"
 description = "Backend FastAPI monolito modular para Manga Colorizer"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi==0.165.1",
-    "uvicorn==0.55.0",
-    "python-multipart==0.0.34",
+    "fastapi==0.168.3",
+    "uvicorn==0.58.0",
+    "python-multipart==0.0.36",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
-    "sqlalchemy==2.1.9",
+    "sqlalchemy==2.1.10",
     "alembic==1.20.1",
     "asyncpg==0.32.0",
     "greenlet==3.5.6",
     "psycopg2-binary==2.9.13",
     "celery==5.7.0",
-    "redis==8.2.0",
+    "redis==8.2.1",
     "cryptography==51.0.1",
     "PyJWT==2.15.1",
     "bcrypt==5.1.0",
@@ -31,8 +31,8 @@ dev = [
     "pytest==9.2.0",
     "httpx==0.29.0",
     "aiosqlite==0.22.1",
-    "ruff==0.17.6",
-    "mypy==2.4.1",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
 ]
 # Inferencia de modelos registrados (.pt / .onnx). torch se instala aparte en Docker (índice CPU).
 ml = [
